@@ -1289,10 +1289,12 @@ def phone_change_commands(change, regions=None):
     if meta:
         cmds.append(("photo.setMeta", {"ids": ids, **meta}))
     # cestino di LightCraft ("Eliminate di recente"): il file resta sul NAS, si cancella poi con CleanCraftNas
+    # photo.delete/restore vogliono anche una selezione non vuota: con la vista salvata su «Eliminate di recente»
+    # LightCraft può non averne nessuna e rifiuta il comando («no photos selected»), bloccando tutto il gruppo
     if change.get("trash") is True:
-        cmds.append(("photo.delete", {"ids": ids}))
+        cmds += [("library.select", {"ids": ids, "active": ids[0]}), ("photo.delete", {"ids": ids})]
     elif change.get("trash") is False:
-        cmds.append(("photo.restore", {"ids": ids}))
+        cmds += [("library.select", {"ids": ids, "active": ids[0]}), ("photo.restore", {"ids": ids})]
     return cmds
 
 
