@@ -115,6 +115,8 @@ ultimo controllo e ultima importazione. Sotto, tre schede.
   ci sono già foto non in libreria, chiede se importarle o ignorarle. **Togli** smette di osservarla.
 - **Quando importare:** *Controlla ogni* (minuti, 2 di predefinito) e *Trasferimento finito dopo* (secondi senza novità,
   60): le foto di un trasferimento vengono importate tutte insieme, con un solo backup, quando non arriva più niente.
+  Windows avvisa l'app appena una cartella osservata cambia, quindi le foto nuove si notano in pochi secondi anche tra un
+  controllo e l'altro; la cartella si rilegge comunque per intero ogni 30 minuti.
 
 Le foto restano dove sono: non vengono copiate né spostate. Se LightCraft è aperto aspetta. Una foto tolta dalla
 libreria non viene reimportata. Le cartelle di servizio dei NAS (`#recycle`, `@eaDir`, `@Recycle`…) vengono ignorate.

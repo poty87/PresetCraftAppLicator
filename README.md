@@ -140,7 +140,10 @@ profile. When you open LightCraft, the photos you just shot are already there, w
 
 How it works:
 - a scheduled task starts it in the background when you sign in to Windows (no administrator rights);
-- when nothing is arriving it checks the folders every few minutes (2 by default);
+- when nothing is arriving it checks the folders every few minutes (2 by default). Windows also tells it when a
+  watched folder changes (local or network folders), so new photos are noticed within seconds and quiet checks don't
+  re-read the whole folder; the folder is still read in full every 30 minutes, and every time if notifications are not
+  available;
 - **a transfer is imported in one go.** Photos from a phone arrive one at a time, so as soon as new files show up the
   folder is checked every 10 seconds, and the import starts only when nothing has arrived or changed for a while (60
   seconds by default). All the new photos are then imported together, with a single catalog backup;
@@ -455,7 +458,9 @@ profilo del suo stile. Quando apri LightCraft trovi già le foto appena scattate
 3. Spunta **Attiva** e premi **Salva**.
 
 Un'attività pianificata la avvia all'accesso a Windows, senza diritti di amministratore. Quando non arriva niente controlla
-le cartelle ogni pochi minuti (2 di predefinito). **Un trasferimento si importa in una volta sola:** le foto dal telefono
+le cartelle ogni pochi minuti (2 di predefinito). Windows inoltre la avvisa quando una cartella osservata cambia (anche
+sul NAS): le foto nuove si notano in pochi secondi e i controlli senza novità non rileggono tutta la cartella, che si
+rilegge comunque per intero ogni 30 minuti, e a ogni controllo se gli avvisi non sono disponibili. **Un trasferimento si importa in una volta sola:** le foto dal telefono
 arrivano una alla volta, quindi appena compaiono file nuovi la cartella si controlla ogni 10 secondi e l'importazione
 parte solo quando non arriva e non cambia più niente da un po' (60 secondi di predefinito). Allora tutte le foto nuove
 vengono importate insieme, con un solo backup del catalogo. Le foto restano dove sono. Se LightCraft è aperto aspetta che

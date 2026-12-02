@@ -40,6 +40,7 @@ STOP_EVENT = "Local\\PresetCraftAppLicator-watch-stop"
 DEFAULT_INTERVAL = 2  # minuti tra un controllo e l'altro quando non arriva niente
 DEFAULT_QUIET = 60  # secondi senza novità nella cartella: il trasferimento è finito
 FAST_POLL = 10  # secondi tra un controllo e l'altro mentre le foto arrivano
+CHANGE_GAP = 10  # secondi minimi tra un giro e quello chiesto da un avviso di Windows sulle cartelle
 CLOSE_POLL = 10  # secondi tra un controllo e l'altro di LightCraft aperto: alla chiusura il giro parte subito
 WAIT_POLL = 30  # secondi tra un controllo e l'altro mentre si aspetta la chiusura di LightCraft
 IMPORT_CHUNK = 10  # minimo di foto per ogni esecuzione di lightcraft-cli (vedi matcher.chunk_size)
@@ -139,12 +140,31 @@ def load_rule_state(rule):
     return load_json(rule_state_path(rule))
 
 
+def save_json_if_changed(path, data):
+    """Come save_json, ma non riscrive il file se il contenuto sarebbe identico (lo stato di una regola è di qualche
+    MB e prima si riscriveva a ogni giro, anche senza novità). Il confronto è con il file su disco, quindi vale anche se
+    nel frattempo l'ha cambiato qualcun altro (finestra dell'app, conversione DNG)."""
+    text = json.dumps(data, indent=1, ensure_ascii=False)
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            if f.read() == text:
+                return False
+    except (OSError, ValueError):
+        pass
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, path)
+    return True
+
+
 def save_rule_state(rule, state):
-    save_json(rule_state_path(rule), state)
+    save_json_if_changed(rule_state_path(rule), state)
     # l'ultima importazione anche in un file piccolo: la finestra Importazione automatica la mostra senza leggere lo
     # stato intero (che tiene l'elenco di tutti i file già visti: più di un secondo da leggere)
     if state.get("last"):
-        save_json(rule_state_path(rule)[:-5] + ".last.json", state["last"])
+        save_json_if_changed(rule_state_path(rule)[:-5] + ".last.json", state["last"])
 
 
 def load_rule_last(rule):
@@ -197,6 +217,40 @@ def list_photos(folder, subfolders=False, sidecars=None):
             except OSError:
                 continue
     return found
+
+
+def relevant_change(rel):
+    """Un cambiamento segnalato da Windows (percorso relativo alla cartella osservata) che può cambiare l'elenco delle
+    foto: tutto tranne i file e le cartelle che list_photos salta (nomi col punto, come i temporanei .SYNOTEMP dei
+    trasferimenti, e le cartelle di sistema del NAS)."""
+    parts = [p for p in rel.replace("/", "\\").split("\\") if p]
+    return not any(p.startswith(".") or p.lower() in SKIP_DIRS for p in parts)
+
+
+_listings = {}  # (cartella, sottocartelle) -> {"gen", "at", "files", "sidecars"}
+
+
+def scan_folder(folder, subfolders, sidecars):
+    """list_photos, ma senza rileggere il NAS quando l'avviso di Windows sulla cartella è attivo e da allora non ha
+    segnalato niente; si rilegge comunque ogni folderwatch.SAFETY_SCAN secondi. Senza avviso attivo (rete caduta,
+    avvisi non disponibili) si legge sempre, come prima."""
+    import folderwatch
+    w = folderwatch.get(folder, subfolders)
+    k = (os.path.normcase(os.path.normpath(folder)), bool(subfolders))
+    c = _listings.get(k)
+    if w is not None and c is not None and w.valid(c["gen"], c["at"]):
+        sidecars.update(c["sidecars"])
+        return dict(c["files"])
+    gen = w.snapshot() if w is not None else None  # prima di leggere: un cambiamento durante la lettura la invalida
+    at = time.time()
+    side = {}
+    files = list_photos(folder, subfolders, side)
+    if gen is None:
+        _listings.pop(k, None)
+    else:
+        _listings[k] = {"gen": gen, "at": at, "files": dict(files), "sidecars": dict(side)}
+    sidecars.update(side)
+    return files
 
 
 # ---------------------------------------------------------------- metadati da ViewerCraftStar (app Android)
@@ -659,7 +713,7 @@ def cycle(rule, settings, finder, status=None, now=None):
     quiet = max(10, int(w.get("quiet") or DEFAULT_QUIET))
     state = load_rule_state(rule)
     sidecars = {}
-    files = list_photos(folder, rule.get("subfolders"), sidecars)
+    files = scan_folder(folder, rule.get("subfolders"), sidecars)
     index = LibraryIndex.of(lib)
     key = index.key  # noqa: F811 — qui le chiavi usano le unità di rete lette una volta per questo giro
     if "handled" not in state:
@@ -1642,6 +1696,8 @@ class Watcher:
         self.held = False
         self.in_cycle = False
         self.gate = threading.Lock()
+        self.changed = False  # una cartella osservata è cambiata (avviso di Windows): il giro parte prima
+        self.round_end = 0.0
 
     def hold(self):
         """Windows si sta spegnendo: il giro in corso finisce, i lavori in background si fermano salvando."""
@@ -1686,6 +1742,18 @@ class Watcher:
     def wake(self):
         ctypes.windll.kernel32.SetEvent(ctypes.c_void_p(self.events[1]))
 
+    def on_change(self):
+        """Avviso di Windows (da un altro filo): il prossimo giro parte appena possibile, ma non prima di
+        CHANGE_GAP secondi dalla fine dell'ultimo (mentre arrivano tante foto gli avvisi sono continui)."""
+        self.changed = True
+        self.wake()
+
+    def change_wait(self):
+        """Secondi da aspettare prima del giro chiesto da un avviso (0 = subito), o None se non c'è nessun avviso."""
+        if not self.changed:
+            return None
+        return max(0.0, self.round_end + CHANGE_GAP - time.time())
+
     def stop(self):
         self.quit = True
         self.wake()
@@ -1711,7 +1779,10 @@ class Watcher:
             left = end - time.time()
             if left <= 0:
                 return False
-            if self.wait(min(left, CLOSE_POLL)):
+            due = self.change_wait()
+            if due is not None and due <= 0:
+                return False  # una cartella è cambiata: il giro parte adesso
+            if self.wait(min(left, CLOSE_POLL, due if due is not None else CLOSE_POLL)):
                 return True
             now_open = self.app_open()
             if was_open and not now_open:
@@ -1730,10 +1801,12 @@ class Watcher:
                     self.wait(1)
                     continue
                 self.in_cycle = True
+                self.changed = False  # quello che arriva da qui in poi lo vede il prossimo giro
                 try:
                     pause = self.one_round(once)
                 finally:
                     self.in_cycle = False
+                    self.round_end = time.time()
                 if pause is None:
                     return 0
                 if self.wait_or_closed(pause):
@@ -1765,6 +1838,13 @@ class Watcher:
             return None
         finder = cs.ProfileFinder(settings.get("profiles_dir"))
         pause = interval * 60
+        if not once:
+            try:
+                import folderwatch
+                folderwatch.log_fn = log
+                folderwatch.ensure([(r["folder"], r.get("subfolders")) for r in rules], relevant_change, self.on_change)
+            except Exception as e:  # noqa: BLE001 — senza avvisi si rilegge tutto a ogni giro, come prima
+                log(f"watch: folder change notifications not available ({e!r})")
         if self.status.get().get("phase") in ("incoming", "waiting", "importing", "profiles", "error"):
             self.status.set(phase="idle")
         for rule in rules:

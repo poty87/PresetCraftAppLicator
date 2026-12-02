@@ -112,6 +112,8 @@ check and last import. Below, three tabs.
   photos not in the library, it asks whether to import or ignore them. **Remove** stops watching it.
 - **When to import:** *Check every* (minutes, 2 by default) and *Transfer finished after* (seconds without changes, 60):
   a transfer's photos are imported all together, with a single backup, once nothing else arrives.
+  Windows tells the app as soon as a watched folder changes, so new photos are noticed within seconds even between
+  checks; the folder is still read in full every 30 minutes.
 
 Photos stay where they are: they are not copied or moved. If LightCraft is open it waits. A photo removed from the
 library is not imported again. NAS service folders (`#recycle`, `@eaDir`, `@Recycle`…) are ignored.
