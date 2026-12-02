@@ -308,7 +308,11 @@ PC:
   installed by Camera Raw, Lightroom or the free Adobe DNG Converter;
 - the same folders inside the Lightroom Classic and Lightroom installation (`C:\Program Files\Adobe\…\Resources`);
 - `%APPDATA%\Adobe\CameraRaw\CameraProfiles` and `%APPDATA%\Adobe\CameraRaw\Settings`;
-- an extra folder you choose in **Settings**.
+- an extra folder you choose in **Settings**;
+- the copies inside your LightCraft libraries (each library's `Profiles` folder): LightCraft keeps a copy of every
+  profile it imports, so the profiles you already used stay available even after uninstalling Lightroom.
+
+Without any Adobe profile the GR IV still gets a profile for every style: the **measured** ones included with the app.
 
 ## Same features as CleanCraftNas
 
@@ -558,7 +562,9 @@ sconosciuto*) usa **Stili e profili…** e scegli tu il profilo da usare.
 Le foto delle altre fotocamere si importano e si gestiscono come le altre (telefono, ricerca IA, volti, metadati): tengono
 solo il profilo predefinito di LightCraft. Il codice
 legge anche lo stile dei file Pentax (DNG e PEF), ma non è stato provato. I profili Adobe non sono inclusi:
-vengono usati quelli già presenti sul PC, o una cartella scelta nelle Impostazioni.
+vengono usati quelli già presenti sul PC, una cartella scelta nelle Impostazioni o le copie dentro le librerie LightCraft
+(cartella `Profiles` di ogni libreria: LightCraft tiene una copia di ogni profilo importato, quindi restano anche dopo aver
+disinstallato Lightroom). Senza nessun profilo Adobe la GR IV ha comunque un profilo per ogni stile: quelli **misurati**.
 
 ### Sostieni il progetto
 

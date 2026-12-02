@@ -1836,7 +1836,7 @@ class Watcher:
         if not enabled:
             log("watch: stopped (automatic import is off)")
             return None
-        finder = cs.ProfileFinder(settings.get("profiles_dir"))
+        finder = cs.ProfileFinder.for_settings(settings)
         pause = interval * 60
         if not once:
             try:

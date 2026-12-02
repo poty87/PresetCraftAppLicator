@@ -223,7 +223,7 @@ def edited_ids(lib, cat, settings, cli):
         # l'anteprima della fotocamera è già giusta; un profilo scelto a mano invece cambia l'aspetto
         import camera_styles as cs
         import matcher
-        finder = cs.ProfileFinder(settings.get("profiles_dir"))
+        finder = cs.ProfileFinder.for_settings(settings)
         ids = [int(p["id"]) for p in profile_only]
         auto = {it["id"] for it in matcher.build_plan(lib, "all", settings, finder, ids=ids)["items"]
                 if it["status"] == "ok"}

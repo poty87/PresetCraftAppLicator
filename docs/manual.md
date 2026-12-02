@@ -90,7 +90,8 @@ one the program found), a profile of your choice or *Don't change*. It is also f
 style*).
 
 **Which profiles it uses:** Adobe *Camera Matching* profiles (`.dcp`) already on the PC (installed with Lightroom or
-Camera Raw) or in a folder chosen in Settings; for the GR IV also included **measured** profiles (Standard, Vivid,
+Camera Raw), in a folder chosen in Settings or already imported into your LightCraft libraries (they stay even without
+Lightroom); for the GR IV also included **measured** profiles (Standard, Vivid,
 Positive Film, Negative Film, Cinema Yellow and Green, Hi-Contrast B&W, Bleach Bypass, Retro, Cross Processing), more
 faithful or not made by Adobe. Some Adobe styles come as *Look* profiles (`.xmp`): they are turned into `.cube` LUTs and
 imported into a group named after the camera. HDR Tone is not covered yet.

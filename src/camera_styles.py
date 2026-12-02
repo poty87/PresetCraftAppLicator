@@ -244,13 +244,18 @@ def measured_for(model):
 
 
 class ProfileFinder:
-    """Trova i profili fatti per una fotocamera (DCP e Look di Adobe), nelle cartelle di Adobe e in quella scelta
-    dall'utente."""
+    """Trova i profili fatti per una fotocamera (DCP e Look di Adobe), nelle cartelle di Adobe, in quella scelta
+    dall'utente e nelle copie dentro le librerie LightCraft (`libraries`)."""
 
-    def __init__(self, extra_dir=None):
+    def __init__(self, extra_dir=None, libraries=()):
         self.extra_dir = extra_dir
+        self.libraries = [lib for lib in (libraries or []) if lib]
         self.cache = {}
         self.preferred_cache = {}
+
+    @classmethod
+    def for_settings(cls, settings):
+        return cls(settings.get("profiles_dir"), settings.get("libraries") or [])
 
     def candidates(self, model):
         key = norm(model)
@@ -269,6 +274,12 @@ class ProfileFinder:
         for folder in (USER_SETTINGS_DIR, self.extra_dir):
             if folder and os.path.isdir(folder):
                 xmps += _files(folder, ".xmp", limit=3000)
+        # LightCraft tiene nella libreria una copia di ogni profilo importato (cartella Profiles): così i profili
+        # Adobe già usati restano disponibili anche dopo aver disinstallato Lightroom / Camera Raw
+        for lib in self.libraries:
+            folder = os.path.join(lib, "Profiles")
+            if os.path.isdir(folder):
+                dcps += _files(folder, ".dcp", limit=500)
         return dcps, xmps
 
     def profiles_for(self, model):

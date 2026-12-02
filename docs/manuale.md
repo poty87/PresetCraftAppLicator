@@ -92,8 +92,8 @@ Le foto a cui hai già dato un altro profilo in LightCraft non vengono toccate, 
 trovato dal programma), un profilo a scelta o *Non cambiare*. Serve anche per gli stili senza profilo (*Stile
 sconosciuto*).
 
-**Quali profili usa:** i profili Adobe *Camera Matching* (`.dcp`) già sul PC (installati con Lightroom o Camera Raw) o in
-una cartella scelta nelle Impostazioni; per la GR IV anche profili **misurati** inclusi (Standard, Vivid, Positive Film,
+**Quali profili usa:** i profili Adobe *Camera Matching* (`.dcp`) già sul PC (installati con Lightroom o Camera Raw), in
+una cartella scelta nelle Impostazioni o già importati nelle tue librerie LightCraft (restano anche senza Lightroom); per la GR IV anche profili **misurati** inclusi (Standard, Vivid, Positive Film,
 Negative Film, Cinema Yellow e Green, Hi-Contrast B&W, Bleach Bypass, Retro, Cross Processing), più fedeli o non fatti da
 Adobe. Alcuni stili Adobe arrivano come profili *Look* (`.xmp`): vengono trasformati in LUT `.cube` e importati in un
 gruppo col nome della fotocamera. HDR Tone non è ancora coperto.

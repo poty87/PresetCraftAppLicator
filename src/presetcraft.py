@@ -2423,7 +2423,7 @@ class App(tk.Tk):
         self.items, self.reason, self.release = [], None, None
         self.info = {}
         self.previews = {}
-        self.finder = cs.ProfileFinder(self.settings.get("profiles_dir"))
+        self.finder = cs.ProfileFinder.for_settings(self.settings)
         self.loading = 0  # numero dell'ultima lettura avviata: quelle superate si ignorano
         self._build()
         dark_title_bar(self)
@@ -3018,7 +3018,7 @@ class App(tk.Tk):
             self.set_status("warn", t("st_lib_gone"))
             return
         self.set_busy(True, t("st_reading"))
-        self.finder = cs.ProfileFinder(self.settings.get("profiles_dir"))
+        self.finder = cs.ProfileFinder.for_settings(self.settings)
         self.loading += 1
         token, scope, settings, finder = self.loading, self.scope, self.settings, self.finder
 
@@ -3401,7 +3401,7 @@ class App(tk.Tk):
         self.wait_window(d)
         if not d.done:
             return
-        self.finder = cs.ProfileFinder(self.settings.get("profiles_dir"))
+        self.finder = cs.ProfileFinder.for_settings(self.settings)
         on = (self.settings.get("watch") or {}).get("enabled")
         self.btn_auto.configure(text=("● " if on else "") + t("auto_btn"))
         self.refresh()
