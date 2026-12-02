@@ -1815,6 +1815,7 @@ class AiDialog(tk.Toplevel):
                 ttk.Label(box, text=t("ai_desc_hint"), style="Muted.TLabel", wraplength=620, justify="left").pack(
                     anchor="w", padx=(24, 0))
                 self.lang_row(box)
+                self.engine_row(box, describer)
                 # un modello delle descrizioni più nuovo per questa GPU: si propone di passarci (le foto si ridescrivono)
                 best = ai.recommended_describer(ai.detect_gpu())
                 if best and best != describer and self.cfg().get("descriptions"):
@@ -1878,6 +1879,68 @@ class AiDialog(tk.Toplevel):
             self.lang_box.bind("<<ComboboxSelected>>", self.change_lang)
         ttk.Label(parent, text=t("ai_desc_lang_hint"), style="Muted.TLabel", wraplength=620, justify="left").pack(
             anchor="w", padx=(0 if install else 24, 0))
+
+    def engine_row(self, parent, describer):
+        """Il motore delle descrizioni: Automatico (veloce con llama.cpp se la scheda lo regge) o Compatibile
+        (Transformers, dove ci sta). Sotto, in chiaro, cosa si usa su questa scheda e perché."""
+        if describer not in ai.FAST_DESCRIBERS:
+            return
+        details = ai.gpu_details_cached()
+        profile, why = ai.fast_profile(details)
+        can_compat = ai.transformers_fits(describer, details)
+        choice = ai.desc_engine_choice(self.app.settings)
+        if profile and can_compat:  # due strade possibili: si sceglie
+            row = ttk.Frame(parent)
+            row.pack(anchor="w", padx=(24, 0), pady=(8, 0))
+            ttk.Label(row, text=t("ai_engine"), style="Body.TLabel").pack(side="left")
+            self.engine_box = ttk.Combobox(row, state="readonly", width=34,
+                                           values=[t("ai_engine_auto"), t("ai_engine_compat")])
+            self.engine_box.current(0 if choice == "auto" else 1)
+            self.engine_box.bind("<<ComboboxSelected>>", lambda e, d=describer: self.change_engine(d))
+            self.engine_box.pack(side="left", padx=(10, 0))
+        gb = f"{details['mb'] / 1024:.0f}" if details else "0"
+        name = details["name"] if details else ""
+        fast = ai.fast_info(self.folder())
+        if profile is None:
+            text = t(f"ai_engine_why_{why}")
+        elif choice == "compat" and can_compat:
+            text = t("ai_engine_compat_hint")
+        elif fast:
+            text = t("ai_engine_fast_on", gpu=name, gb=gb, quant=fast.get("quant", ""),
+                     n=(fast.get("slots") or [1])[0])
+            st = ai.worker_status(self.folder())
+            if st.get("desc_engine") == "transformers" and st.get("desc_engine_error"):
+                text += " " + t("ai_engine_fallback")
+            elif st.get("desc_engine") == "none" and st.get("desc_engine_error"):
+                text += " " + t("ai_engine_waiting")
+        else:
+            text = t("ai_engine_fast_missing", gpu=name, gb=gb)
+        ttk.Label(parent, text=text, style="Muted.TLabel", wraplength=620, justify="left").pack(
+            anchor="w", padx=(24, 0), pady=(2 if profile and can_compat else 8, 0))
+        if profile and not fast and (choice != "compat" or not can_compat):
+            ttk.Button(parent, text=t("ai_engine_prepare"),
+                       command=lambda d=describer: self.prepare_fast(d)).pack(anchor="w", padx=(24, 0), pady=(6, 0))
+
+    def change_engine(self, describer):
+        choice = "auto" if self.engine_box.current() == 0 else "compat"
+        if choice == ai.desc_engine_choice(self.app.settings):
+            return
+        self.save_cfg(desc_engine=choice)
+        log(f"ai: description engine -> {choice}")
+        if choice == "auto" and not ai.fast_info(self.folder()) and ai.fast_wanted(self.app.settings, describer):
+            self.prepare_fast(describer)
+            return
+        self.render()
+
+    def prepare_fast(self, describer):
+        """Installa il motore veloce sopra il motore esistente (i passi già fatti si saltano): programmi ufficiali di
+        llama.cpp e pesi ricavati dal modello già scaricato."""
+        if Dialog.ask(self, t("ai_title"), t("ai_engine_prepare_q"), t("ai_engine_prepare_body"), level="info",
+                      buttons=[("no", t("btn_cancel"), False), ("yes", t("ai_install"), True)]) != "yes":
+            self.render()
+            return
+        info = ai.installed_info(self.folder()) or {}
+        self.install(self.folder(), self.cfg().get("model") or info.get("model"), describer)
 
     def chosen_lang(self):
         box = getattr(self, "lang_box", None)
@@ -2131,7 +2194,8 @@ class AiDialog(tk.Toplevel):
         self.save_cfg(dir=folder, model=model, enabled=True, phone_bits=int(self.cfg().get("phone_bits") or 8),
                       descriptions=bool(describer), describer=describer)
         try:
-            ai.start_install_process(self.app_exe(), folder, model, describer)
+            ai.start_install_process(self.app_exe(), folder, model, describer,
+                                     fast=bool(describer) and ai.fast_wanted(self.app.settings, describer))
         except OSError as e:
             Dialog.ask(self, t("ai_title"), t("ai_status_install_error", error=str(e)), None, level="error")
             return
@@ -3635,7 +3699,8 @@ def main():
     if "--install-ai" in args:  # installazione del motore IA in un processo a sé: --install-ai <cartella> <modello>
         import ai
         i = args.index("--install-ai")
-        sys.exit(ai.install_main(args[i + 1], args[i + 2], args[i + 3] if len(args) > i + 3 else None))
+        rest = [a for a in args[i + 1:] if not a.startswith("--")]
+        sys.exit(ai.install_main(rest[0], rest[1], rest[2] if len(rest) > 2 else None, fast="--no-fast" not in args))
     if already_open():
         sys.exit(0)
 

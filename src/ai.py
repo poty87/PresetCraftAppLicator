@@ -103,7 +103,10 @@ def recommended_model(gpu):
 
 
 def recommended_describer(gpu):
-    """Il modello delle descrizioni adatto alla GPU, o None (senza una GPU NVIDIA abbastanza grande sarebbe troppo lento)."""
+    """Il modello delle descrizioni adatto alla GPU, o None (senza una GPU NVIDIA abbastanza grande sarebbe troppo lento).
+    Con il motore veloce (llama.cpp a 8 o 4 bit) Qwen3.5-9B va anche su schede da 8 GB."""
+    if gpu and fast_profile(gpu_details_cached())[0] is not None:
+        return FAST_DESCRIBERS[0]
     vram = gpu[1] / 1024 if gpu else 0
     for name, info in DESCRIBERS.items():
         if vram >= info["vram"] * 0.95:
@@ -115,9 +118,149 @@ def device(gpu):
     return "cuda" if gpu else "cpu"
 
 
+# ---------------------------------------------------------------- motore veloce delle descrizioni (llama.cpp)
+# Stesso modello (Qwen3.5-9B) e stessa domanda di Transformers, con llama-server: 0,28-0,31 s a foto invece di 0,63 e
+# 1,2 s invece di 6,7 per una foto sola su una RTX 3090 (misure in _claude/motore-qwen/PROGETTO.md). I pesi GGUF si
+# ricavano sul PC dal modello ufficiale già scaricato (assets/llama-convert, script di llama.cpp della stessa versione):
+# l'originale resta, perché Transformers è il ripiego se il motore veloce non parte.
+FAST_DESCRIBERS = ("qwen3.5-9b",)
+DESC_ENGINES = ("auto", "compat")  # impostazione "desc_engine": automatico (veloce se si può) o compatibile
+LLAMA_TAG = "b12931"
+LLAMA_URL = "https://github.com/ggml-org/llama.cpp/releases/download/{tag}/{name}"
+# file ufficiali della release (zip con i programmi + zip con le librerie CUDA) e la loro impronta SHA-256
+LLAMA_BUILDS = {
+    "cuda12": {"min_driver": 528, "files": {
+        f"llama-{LLAMA_TAG}-bin-win-cuda-12.4-x64.zip":
+            "2425e421d05473f0328fc7d38879748b571bbe522a01480d7641e57576910e1d",
+        "cudart-llama-bin-win-cuda-12.4-x64.zip": "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6"}},
+    "cuda13": {"min_driver": 580, "files": {
+        f"llama-{LLAMA_TAG}-bin-win-cuda-13.5-x64.zip":
+            "e5946fdf5a4ba3712489d5c5ce65102a44fbfe3106837b26e4ae69a684cc1690",
+        "cudart-llama-bin-win-cuda-13.5-x64.zip": "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba"}},
+}
+LLAMA_DOWNLOAD_GB = 0.8
+# profili per la memoria della scheda (GB totali): pesi, posti dal più grande al più piccolo (ripieghi), memoria usata
+# misurata sulla 3090 (Q8_0: 9,6 GB a 1 posto, 12,3 a 32, 14,9 a 64; Q4_K_M: 6,4 a 1, 7,7 a 16, 9,0 a 32)
+FAST_PROFILES = [
+    {"min_gb": 20, "quant": "Q8_0", "slots": [64, 32, 16]},
+    {"min_gb": 15, "quant": "Q8_0", "slots": [32, 16, 4]},
+    {"min_gb": 11, "quant": "Q4_K_M", "slots": [32, 16, 4]},
+    {"min_gb": 9.5, "quant": "Q4_K_M", "slots": [16, 8, 2]},
+    {"min_gb": 7.5, "quant": "Q4_K_M", "slots": [4, 2, 1]},
+]
+FAST_MIN_CC = 7.5  # Turing (RTX 20) e successive: le schede più vecchie usano Transformers
+FAST_SPEED = {"Q8_0": {64: 3.4, 32: 3.0, 16: 2.5, 4: 1.2}, "Q4_K_M": {32: 3.0, 16: 2.6, 8: 2.0, 4: 1.5, 2: 1.2, 1: 1.0}}
+
+
+def gpu_details():
+    """{"name", "mb", "cc" (compute capability, es. 8.6), "driver" (es. 621.4)} della GPU NVIDIA più grande, o None."""
+    exe = shutil.which("nvidia-smi") or os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32",
+                                                      "nvidia-smi.exe")
+    try:
+        out = subprocess.run([exe, "--query-gpu=name,memory.total,compute_cap,driver_version",
+                              "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, timeout=15, creationflags=NO_WINDOW).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    best = None
+    for line in out.splitlines():
+        p = [x.strip() for x in line.split(",")]
+        if len(p) != 4 or not p[1].isdigit():
+            continue
+        try:
+            cc, drv = float(p[2]), float(p[3])
+        except ValueError:
+            cc, drv = 0.0, 0.0
+        if best is None or int(p[1]) > best["mb"]:
+            best = {"name": p[0], "mb": int(p[1]), "cc": cc, "driver": drv}
+    return best
+
+
+_details_cache = {"at": 0.0, "value": None}
+
+
+def gpu_details_cached(max_age=60):
+    """gpu_details() riletto al massimo ogni `max_age` secondi (la finestra lo chiede a ogni disegno)."""
+    import time
+    if time.time() - _details_cache["at"] > max_age:
+        _details_cache.update(at=time.time(), value=gpu_details())
+    return _details_cache["value"]
+
+
+def transformers_fits(describer, details=None):
+    """True se il modello delle descrizioni sta nella memoria della scheda anche con Transformers (bfloat16): solo
+    allora «Compatibile» è una scelta possibile e il ripiego automatico esiste."""
+    details = details if details is not None else gpu_details_cached()
+    return bool(details) and describer in DESCRIBERS and details["mb"] / 1024 >= DESCRIBERS[describer]["vram"] * 0.95
+
+
+def fast_profile(details):
+    """(profilo, build) del motore veloce per questa scheda, oppure (None, motivo) con motivo in "no_gpu", "old_gpu",
+    "old_driver", "small_gpu"."""
+    if not details:
+        return None, "no_gpu"
+    if details["cc"] and details["cc"] < FAST_MIN_CC:
+        return None, "old_gpu"
+    build = next((b for b in ("cuda13", "cuda12") if details["driver"] >= LLAMA_BUILDS[b]["min_driver"]), None)
+    if build is None:
+        return None, "old_driver"
+    gb = details["mb"] / 1024
+    for p in FAST_PROFILES:
+        if gb >= p["min_gb"] * 0.97:
+            return dict(p), build
+    return None, "small_gpu"
+
+
+def desc_engine_choice(settings):
+    """L'impostazione del motore delle descrizioni: "auto" (consigliato), "fast" o "compat"."""
+    c = config(settings).get("desc_engine")
+    return c if c in DESC_ENGINES else "auto"
+
+
+def fast_info(folder):
+    """Il motore veloce installato (voce "fast" di motore.json) se i suoi file ci sono tutti, altrimenti None."""
+    info = (installed_info(folder) or {}).get("fast") or {}
+    files = [info.get(k) for k in ("server", "model", "mmproj")]
+    if not all(files) or not all(os.path.isfile(os.path.join(folder, f)) for f in files):
+        return None
+    return info
+
+
+def fast_wanted(settings, describer, details=None):
+    """True se per queste impostazioni e questa scheda il motore veloce va installato e usato. «Compatibile» conta
+    solo dove Transformers ci sta: sulle schede più piccole il motore veloce è l'unico possibile."""
+    details = details if details is not None else gpu_details_cached()
+    if describer not in FAST_DESCRIBERS or fast_profile(details)[0] is None:
+        return False
+    return desc_engine_choice(settings) != "compat" or not transformers_fits(describer, details)
+
+
+def fast_spec(settings, describer):
+    """La voce "fast_engine" di config.json per ia_worker (percorsi assoluti), o None per usare Transformers."""
+    folder = engine_dir(settings)
+    info = fast_info(folder)
+    if not info or info.get("describer") != describer or not fast_wanted(settings, describer):
+        return None
+    return {"describer": describer, "server": os.path.join(folder, info["server"]),
+            "model": os.path.join(folder, info["model"]), "mmproj": os.path.join(folder, info["mmproj"]),
+            "slots": info.get("slots") or [16, 4, 1], "ctx": 1024,
+            "fallback": transformers_fits(describer)}  # senza: se il motore veloce non parte, le descrizioni aspettano
+
+
 def space_needed_gb(model, gpu, describer=None):
     return ENV_GB[device(gpu)] + MODELS[model]["download"] + CACHE_GB + \
-        (DESCRIBERS[describer]["download"] if describer in DESCRIBERS else 0)
+        (DESCRIBERS[describer]["download"] if describer in DESCRIBERS else 0) + fast_space_gb(describer)
+
+
+def fast_space_gb(describer):
+    """Spazio in più del motore veloce: programmi (~2 GB estratti), pesi GGUF, parte visiva; a 4 bit serve anche il file
+    intermedio a 16 bit durante la conversione (18 GB, poi tolto)."""
+    if describer not in FAST_DESCRIBERS:
+        return 0
+    profile, _ = fast_profile(gpu_details_cached())
+    if profile is None:
+        return 0
+    return 2.2 + 1.0 + (10.0 if profile["quant"] == "Q8_0" else 6.0 + 18.5)
 
 
 def free_space_gb(path):
@@ -225,11 +368,12 @@ class Installer:
     """Installa il motore in `folder` (riprendibile: i passi già fatti si saltano). L'avanzamento va in
     installazione.json, che finestra e installazione guidata leggono; `cancel` (threading.Event) lo interrompe."""
 
-    STEPS = ("uv", "python", "torch", "packages", "words", "model", "describer")
+    STEPS = ("uv", "python", "torch", "packages", "words", "model", "describer", "fast")
 
-    def __init__(self, folder, model, gpu, cancel=None, describer=None):
+    def __init__(self, folder, model, gpu, cancel=None, describer=None, fast=True):
         self.folder, self.model, self.gpu = folder, model, gpu
         self.describer = describer if describer in DESCRIBERS else None
+        self.fast = bool(fast) and self.describer in FAST_DESCRIBERS  # motore veloce (llama.cpp) per le descrizioni
         self.cancel = cancel or threading.Event()
         self.progress_path = os.path.join(folder, "installazione.json")
         self.log_path = os.path.join(folder, "installazione.log")
@@ -348,6 +492,9 @@ class Installer:
                                         "allow_patterns=['*.json', '*.safetensors', '*.txt', '*.jinja'])"],
                              "describer", extra_env={"HF_HUB_DISABLE_XET": "1"}, tick=dtick)
                 shutil.rmtree(os.path.join(dtarget, ".cache"), ignore_errors=True)
+            fast = (load_json(os.path.join(self.folder, "motore.json"), {}) or {}).get("fast")
+            if self.fast:
+                fast = self.install_fast() or fast
             shutil.rmtree(os.path.join(self.folder, "uv-cache"), ignore_errors=True)  # solo spazio occupato
             if remove_old_cache(self.folder):
                 self.log("removed the old model cache (modelli\\hub): the models are now in their own folders")
@@ -359,7 +506,7 @@ class Installer:
                        "device": device(self.gpu),
                        "gpu": self.gpu[0] if self.gpu else "", "installed":
                            datetime.datetime.now().isoformat(timespec="seconds"),
-                       "packages": TORCH + PACKAGES})
+                       "packages": TORCH + PACKAGES, **({"fast": fast} if fast else {})})
             self.report("describer" if self.describer else "model", 1.0, done=True)
             self.log("install done")
             return True
@@ -372,6 +519,152 @@ class Installer:
             self.log(f"install ERROR {e!r}")
             return False
 
+    def install_fast(self):
+        """Motore veloce delle descrizioni: programmi ufficiali di llama.cpp (verificati con SHA-256), pesi GGUF ricavati
+        sul PC dal modello ufficiale, prova di avvio con il numero di posti più grande che regge. Ritorna la voce "fast"
+        di motore.json, o None (scheda non adatta o prova fallita: le descrizioni useranno Transformers). Un errore qui
+        non ferma l'installazione."""
+        self.report("fast")
+        details = gpu_details()
+        profile, build = fast_profile(details)
+        if profile is None:
+            self.log(f"fast engine: not for this GPU ({build}: {details})")
+            return None
+        try:
+            server = self.fast_binaries(build)
+            model_rel, mmproj_rel = self.fast_weights(profile["quant"], server)
+            slots = self.fast_selftest(server, os.path.join(self.folder, model_rel),
+                                       os.path.join(self.folder, mmproj_rel), profile["slots"])
+            if not slots:
+                self.log("fast engine: llama-server did not start with any number of slots: Transformers will be used")
+                return None
+            info = {"describer": self.describer, "tag": LLAMA_TAG, "build": build, "quant": profile["quant"],
+                    "server": os.path.relpath(server, self.folder), "model": model_rel, "mmproj": mmproj_rel,
+                    "slots": slots, "gpu": details["name"]}
+            self.log(f"fast engine ready: {info}")
+            return info
+        except InstallCancelled:
+            raise
+        except Exception as e:  # noqa: BLE001
+            self.log(f"fast engine ERROR {e!r}: Transformers will be used")
+            return None
+
+    def fast_binaries(self, build):
+        """llama-server.exe della release fissata, scaricata ed estratta in llama\\<tag>-<build> (una volta sola)."""
+        dest = os.path.join(self.folder, "llama", f"{LLAMA_TAG}-{build}")
+        server = os.path.join(dest, "llama-server.exe")
+        if os.path.isfile(server) and os.path.isfile(os.path.join(dest, "llama-quantize.exe")):
+            return server
+        shutil.rmtree(dest, ignore_errors=True)
+        os.makedirs(dest, exist_ok=True)
+        for name, sha in LLAMA_BUILDS[build]["files"].items():
+            z = os.path.join(self.folder, "llama", name)
+            self.download(LLAMA_URL.format(tag=LLAMA_TAG, name=name), z, "fast")
+            if file_sha256(z) != sha:
+                os.remove(z)
+                raise RuntimeError(f"{name}: SHA-256 does not match the official release")
+            with zipfile.ZipFile(z) as zf:
+                zf.extractall(dest)
+            os.remove(z)
+        if not os.path.isfile(server):
+            raise RuntimeError("llama-server.exe missing from the release")
+        return server
+
+    def fast_weights(self, quant, server):
+        """I pesi GGUF (testo quantizzato + parte visiva f16) in modelli\\<descrittore>-gguf, ricavati dal modello
+        ufficiale con gli script di llama.cpp della stessa versione (in assets\\llama-convert, eseguiti dal Python del
+        motore). Ritorna i percorsi relativi alla cartella del motore."""
+        src = model_dir(self.folder, self.describer)
+        out = os.path.join(self.folder, "modelli", f"{self.describer}-gguf")
+        os.makedirs(out, exist_ok=True)
+        model = os.path.join(out, f"{self.describer}-{quant}.gguf")
+        mmproj = os.path.join(out, "mmproj-f16.gguf")
+        conv = convert_dir()
+        py = venv_python(self.folder)
+        extra = {"PYTHONPATH": os.path.join(conv, "gguf-py"), "NO_LOCAL_GGUF": ""}
+        script = os.path.join(conv, "convert_hf_to_gguf.py")
+        if not os.path.isfile(mmproj):
+            self.run_cmd([py, script, src, "--mmproj", "--outtype", "f16", "--outfile", mmproj + ".part"], "fast",
+                         extra_env=extra)
+            os.replace(mmproj + ".part", mmproj)
+        self.report("fast", 0.5)
+        if not os.path.isfile(model):
+            if quant == "Q8_0":  # direttamente dallo script, senza il file intermedio da 18 GB
+                self.run_cmd([py, script, src, "--outtype", "q8_0", "--outfile", model + ".part"], "fast",
+                             extra_env=extra)
+            else:
+                tmp = os.path.join(out, "bf16.gguf.part")
+                self.run_cmd([py, script, src, "--outtype", "bf16", "--outfile", tmp], "fast", extra_env=extra)
+                self.run_cmd([os.path.join(os.path.dirname(server), "llama-quantize.exe"), tmp, model + ".part",
+                              quant], "fast")
+                os.remove(tmp)
+            os.replace(model + ".part", model)
+        self.report("fast", 0.8)
+        return os.path.relpath(model, self.folder), os.path.relpath(mmproj, self.folder)
+
+    def fast_selftest(self, server, model, mmproj, slots):
+        """Avvia llama-server con i posti previsti, dal più grande, e chiede una descrizione di prova. Ritorna i posti
+        da usare (quello che ha funzionato e i più piccoli, per i ripieghi), o [] se non parte mai."""
+        import base64
+        import io
+        import socket
+        import time
+        from PIL import Image
+        buf = io.BytesIO()
+        Image.new("RGB", (448, 336), (120, 140, 160)).save(buf, "JPEG")
+        body = json.dumps({"messages": [{"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()}},
+            {"type": "text", "text": "Describe the photo."}]}], "max_tokens": 8, "temperature": 0,
+            "chat_template_kwargs": {"enable_thinking": False}}).encode()
+        for i, n in enumerate(slots):
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", 0))
+                port = s.getsockname()[1]
+            log = open(os.path.join(self.folder, "llama-server.log"), "w", encoding="utf-8", errors="replace")
+            p = subprocess.Popen([server, "-m", model, "--mmproj", mmproj, "-ngl", "999", "-fa", "on", "-np", str(n),
+                                  "-c", str(1024 * n), "--host", "127.0.0.1", "--port", str(port), "--no-webui",
+                                  "--jinja", "--cache-ram", "0", "--no-cache-prompt", "-ctxcp", "0"],
+                                 stdout=log, stderr=subprocess.STDOUT, cwd=os.path.dirname(server),
+                                 creationflags=NO_WINDOW)
+            log.close()
+            ok = False
+            try:
+                end = time.time() + 300
+                while time.time() < end and p.poll() is None and not self.cancel.is_set():
+                    try:
+                        req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions", body,
+                                                     {"Content-Type": "application/json"})
+                        with urllib.request.urlopen(req, timeout=120) as r:
+                            ok = bool(json.load(r)["choices"][0]["message"])
+                        break
+                    except Exception:  # noqa: BLE001  (ancora in caricamento: 503)
+                        time.sleep(2)
+            finally:
+                p.kill()
+                p.wait(30)
+            if self.cancel.is_set():
+                raise InstallCancelled()
+            self.log(f"fast engine self-test with {n} slots: {'ok' if ok else 'failed'}")
+            if ok:
+                return slots[i:]
+        return []
+
+
+def file_sha256(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def convert_dir():
+    """Gli script di conversione di llama.cpp distribuiti con l'app (accanto all'eseguibile, o nel progetto)."""
+    base = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else \
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, "assets", "llama-convert")
+
 
 def install_progress(folder):
     return load_json(os.path.join(folder, "installazione.json"), {})
@@ -382,20 +675,19 @@ def installing(folder):
     return bool(p) and not p.get("done") and not p.get("error") and pid_alive(p.get("pid"))
 
 
-def start_install_process(app_exe, folder, model, describer=None):
+def start_install_process(app_exe, folder, model, describer=None, fast=True):
     """Installazione in un processo a sé (l'app può chiudersi nel frattempo):
-    <app> --install-ai <cartella> <modello> [<modello delle descrizioni>]."""
-    extra = [describer] if describer else []
-    args = [app_exe, "--install-ai", folder, model, *extra] if getattr(sys, "frozen", False) else \
-        [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "presetcraft.py"),
+    <app> --install-ai <cartella> <modello> [<modello delle descrizioni>] [--no-fast]."""
+    extra = ([describer] if describer else []) + ([] if fast else ["--no-fast"])
+    args = [app_exe, "--install-ai", folder, model, *extra] if getattr(sys, "frozen", False) else         [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "presetcraft.py"),
          "--install-ai", folder, model, *extra]
     os.makedirs(folder, exist_ok=True)
     return subprocess.Popen(args, creationflags=NO_WINDOW | BELOW_NORMAL | 0x8, close_fds=True)  # 0x8 DETACHED
 
 
-def install_main(folder, model, describer=None):
+def install_main(folder, model, describer=None, fast=True):
     """Punto d'ingresso di --install-ai (nessuna finestra)."""
-    return 0 if Installer(folder, model, detect_gpu(), describer=describer).run() else 1
+    return 0 if Installer(folder, model, detect_gpu(), describer=describer, fast=fast).run() else 1
 
 
 def descriptions_model(path):
@@ -684,6 +976,8 @@ def maybe_start(settings, log=None):
     missing = any(not os.path.isfile(os.path.join(watcher.library_dir(phone_folder, lib), "ia", "manifest.json"))
                   for lib in libs)
     describer = describer_ready(settings)
+    if describer and not transformers_fits(describer) and not fast_spec(settings, describer):
+        describer = None  # scheda piccola senza motore veloce pronto: Transformers non ci starebbe, si aspetta
     lang = desc_lang(settings)
     if describer and not missing:  # descrizioni attivate ma non ancora fatte (o non complete) per qualche libreria
         for lib in libs:
@@ -722,7 +1016,8 @@ def maybe_start(settings, log=None):
     save_json(conf, {"engine_dir": folder, "phone_folder": watcher.libraries_root(phone_folder), "libraries": libs,
                      "model": model,
                      "phone_bits": int(cfg.get("phone_bits") or 8), "gpu_check": bool(cfg.get("gpu_check", True)),
-                     "window": window, "descriptions": describer, "desc_lang": lang})
+                     "window": window, "descriptions": describer, "desc_lang": lang,
+                     "fast_engine": fast_spec(settings, describer) if describer else None})
     subprocess.Popen([venv_python(folder), dst, "--config", conf], cwd=folder, env=env(folder),
                      creationflags=NO_WINDOW | BELOW_NORMAL, close_fds=True)
     save_json(state_path, {"sig": sig, "model": model, "describer": describer, "desc_lang": lang,

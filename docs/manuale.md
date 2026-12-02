@@ -160,9 +160,17 @@ scheda video: *giant* con NVIDIA da 16 GB, *huge* da 8 GB, *piccolo* senza sched
 
 - *Cataloga le foto per la ricerca per soggetti* — acceso/spento.
 - *Modello per il telefono* — 8 bit (stessi risultati dell'originale) o 4 bit (più piccolo).
-- *Scrivi le descrizioni delle foto* — con una GPU da 12 GB o più: una o due frasi e parole chiave per foto, con
-  Qwen3-VL; la ricerca sul telefono diventa più precisa nei dettagli. Circa mezzo secondo a foto su una GPU da 24 GB
-  (2–3 ore ogni 18.000 foto la prima volta). Se c'è un modello di descrizioni più nuovo per la tua scheda, lo propone.
+- *Scrivi le descrizioni delle foto* — con una scheda NVIDIA RTX (serie 20 o più recente) da almeno 8 GB, o un'altra
+  NVIDIA da almeno 12 GB: una o due frasi e parole chiave per foto, con Qwen3.5-9B; la ricerca sul telefono diventa più
+  precisa nei dettagli. Se c'è un modello di descrizioni più nuovo per la tua scheda, lo propone.
+- *Motore delle descrizioni* — **Automatico (consigliato)**: sulle schede adatte usa il motore veloce (llama.cpp, con
+  il modello compresso a 8 o 4 bit secondo la memoria della scheda): circa 0,3 secondi a foto su una RTX 3090 (un'ora
+  e mezza ogni 18.000 foto la prima volta) e poco più di un secondo per una foto sola. **Compatibile**: lo stesso
+  modello con Transformers, più lento (0,6 s a foto, 7 s per una foto sola); compare solo dove la scheda lo regge
+  (circa 22 GB). Sotto, la finestra dice cosa usa la tua scheda e perché. Il motore veloce si prepara una volta (circa
+  1 GB da scaricare e qualche minuto per convertire il modello già scaricato, che resta: serve come ripiego). Se un
+  giorno non parte, PresetCraftAppLicator prova una configurazione più leggera e poi Transformers, da solo; cambiare
+  motore non fa riscrivere le descrizioni.
 - *Lingua delle descrizioni* — italiano o inglese: quella in cui cerchi sul telefono. Chi ha già descrizioni le tiene;
   cambiandola, dopo una conferma con il tempo stimato, vengono riscritte poco alla volta.
 

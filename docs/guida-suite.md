@@ -57,7 +57,7 @@ condivisa delle foto `Foto`, l'unità di rete `Y:`. Usa i tuoi.
 
 | Cosa | A cosa serve |
 |---|---|
-| Scheda video NVIDIA (8–24 GB) | Il **Motore IA** per la ricerca per soggetto sul telefono. Funziona anche senza, con un modello più piccolo e più lento. Con 12 GB o più può anche scrivere le **descrizioni** delle foto. |
+| Scheda video NVIDIA (8–24 GB) | Il **Motore IA** per la ricerca per soggetto sul telefono. Funziona anche senza, con un modello più piccolo e più lento. Con una RTX da 8 GB o più (o un'altra NVIDIA da 12 GB) può anche scrivere le **descrizioni** delle foto, con il motore veloce. |
 | Adobe DNG Converter (gratuito) | Convertire in DNG i raw proprietari (CR2, NEF, ORF, ARW, RAF…). PresetCraftAppLicator lo installa da solo se lo attivi. |
 | Profili Adobe *Camera Matching* | Solo per i profili delle **Ricoh GR**: sono quelli installati con Lightroom o Camera Raw. Per la GR IV ci sono anche profili misurati inclusi. |
 
@@ -244,7 +244,7 @@ Dal pulsante **Motore IA**:
   da 8 GB, *piccolo* senza scheda adatta), la **cartella** (10–22 GB) e la **lingua delle descrizioni** (italiano o
   inglese: quella in cui cercherai sul telefono). Motore e modello si scaricano in background.
 - **Ricerca sul telefono:** *Cataloga le foto per la ricerca per soggetti*, la precisione del modello sul telefono (8 bit,
-  come l'originale) e, con una scheda da 12 GB o più, *Scrivi le descrizioni delle foto* (più precisione nei dettagli:
+  come l'originale) e, con una RTX da 8 GB o più (o un'altra NVIDIA da 12 GB), *Scrivi le descrizioni delle foto* (più precisione nei dettagli:
   colori, oggetti).
 - **Quando lavorare:** fermarsi se un altro programma usa la scheda video, e una fascia oraria per le analisi grandi.
 - **Librerie per la ricerca IA:** la coda. La **prima analisi** di una libreria la decidi tu, dalla finestra principale

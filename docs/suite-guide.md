@@ -56,7 +56,7 @@ folder `Photos`, the network drive `Y:`. Use your own.
 
 | What | What for |
 |---|---|
-| An NVIDIA graphics card (8–24 GB) | The **AI engine** for search by subject on the phone. It also works without, with a smaller and slower model. With 12 GB or more it can also write **descriptions** of the photos. |
+| An NVIDIA graphics card (8–24 GB) | The **AI engine** for search by subject on the phone. It also works without, with a smaller and slower model. With an RTX of 8 GB or more (or another NVIDIA card of 12 GB) it can also write **descriptions** of the photos, with the fast engine. |
 | Adobe DNG Converter (free) | Converting proprietary raws (CR2, NEF, ORF, ARW, RAF…) to DNG. PresetCraftAppLicator installs it if you turn the option on. |
 | Adobe *Camera Matching* profiles | Only for the **Ricoh GR** profiles: the ones installed with Lightroom or Camera Raw. Measured profiles are included for the GR IV. |
 
@@ -242,7 +242,7 @@ From the **AI engine…** button:
   *huge* with 8 GB, *small* without a suitable card), the **folder** (10–22 GB) and the **description language** (Italian
   or English: the one you will search in on the phone). Engine and model download in the background.
 - **Search on the phone:** *Catalog photos for search by subject*, the phone model's precision (8 bit, same as the
-  original) and, with a 12 GB card or more, *Write photo descriptions* (more precise in the details: colours, objects).
+  original) and, with an RTX of 8 GB or more (or another NVIDIA card of 12 GB), *Write photo descriptions* (more precise in the details: colours, objects).
 - **When to work:** stop when another program uses the graphics card, and a time window for large analyses.
 - **Libraries for AI search:** the queue. You decide a library's **first analysis** from the main window (*Analyze for AI
   search*, with the estimated time); afterwards new photos are analysed by themselves.

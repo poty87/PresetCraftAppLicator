@@ -158,9 +158,17 @@ language**. Engine (a Python environment with PyTorch) and model download in the
 
 - *Catalog photos for search by subject* — on/off.
 - *Model for the phone* — 8 bit (same results as the original) or 4 bit (smaller).
-- *Write photo descriptions* — with a 12 GB GPU or more: one or two sentences and keywords per photo, with Qwen3-VL;
-  search on the phone gets more precise in the details. About half a second per photo on a 24 GB GPU (2–3 hours per
-  18,000 photos the first time). If there is a newer description model for your card, it offers it.
+- *Write photo descriptions* — with an NVIDIA RTX card (20 series or newer) of at least 8 GB, or another NVIDIA card
+  of at least 12 GB: one or two sentences and keywords per photo, with Qwen3.5-9B; search on the phone gets more
+  precise in the details. If there is a newer description model for your card, it offers it.
+- *Description engine* — **Automatic (recommended)**: on suitable cards it uses the fast engine (llama.cpp, with the
+  model compressed to 8 or 4 bits depending on the card's memory): about 0.3 seconds per photo on an RTX 3090 (an hour
+  and a half per 18,000 photos the first time) and just over a second for a single photo. **Compatible**: the same
+  model with Transformers, slower (0.6 s per photo, 7 s for a single photo); it only appears where the card can hold
+  it (about 22 GB). Below, the window says what your card uses and why. The fast engine is prepared once (about 1 GB
+  to download and a few minutes to convert the model already downloaded, which stays: it is the fallback). If one day
+  it doesn't start, PresetCraftAppLicator tries a lighter setup and then Transformers by itself; changing engine does
+  not rewrite the descriptions.
 - *Description language* — Italian or English: the one you search in on the phone. Existing descriptions are kept;
   changing it, after a confirmation with the estimated time, rewrites them little by little.
 

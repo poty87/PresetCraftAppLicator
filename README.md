@@ -223,13 +223,18 @@ the phone only receives the result and searches offline.
   each), `manifest.json`, and in `telefono/` the text part of the model reduced to Italian and English and compressed to
   8 bits (about 830 MB, or 4 bits) with its tokenizer, which ViewerCraftStar downloads once. If Windows resets the graphics
   driver during a long job (TDR), the engine resumes where it stopped.
-- **Descriptions (optional)**: with an NVIDIA GPU of at least 12 GB the engine can also write, for every photo, one or
-  two sentences and keywords in Italian or English (chosen in the AI engine window; changing it rewrites them little
-  by little in the background) with [Qwen3-VL](https://github.com/QwenLM/Qwen3-VL) (8B with 20 GB or more, 4B
-  with 12 GB; Apache 2.0) in `<library name>/ia/descrizioni.json.gz`. On the phone, photos whose description contains
+- **Descriptions (optional)**: with an NVIDIA RTX card (20 series or newer) of at least 8 GB, or another NVIDIA card
+  of at least 12 GB, the engine can also write, for every photo, one or two sentences and keywords in Italian or
+  English (chosen in the AI engine window; changing it rewrites them little by little in the background) with
+  [Qwen3.5-9B](https://huggingface.co/Qwen/Qwen3.5-9B) (Apache 2.0) in `<library name>/ia/descrizioni.json.gz`.
+  On suitable cards they run on the **fast engine**: the official [llama.cpp](https://github.com/ggml-org/llama.cpp)
+  release (MIT, downloaded from GitHub and checked against its SHA-256) with the model converted on the PC to 8 or 4
+  bits depending on the card's memory (the conversion scripts of the same release ship in `assets/llama-convert`):
+  0.3 s per photo on an RTX 3090 instead of 0.6, and 1.2 s instead of 7 for a single photo. Transformers stays as the
+  *Compatible* choice and as the automatic fallback where the card can hold it. On the phone, photos whose description contains
   the words searched for move up, the others move down a little: search gets more precise in the details (colours,
-  objects, a car rather than a scooter). They are slower — about half a second per photo on an RTX 3090, 2-3 hours per
-  18,000 photos the first time — so they run after the fingerprints, with the same pause, GPU-busy and time-window rules.
+  objects, a car rather than a scooter). They are slower — about 0.3 seconds per photo on an RTX 3090 with the fast
+  engine, an hour and a half per 18,000 photos the first time — so they run after the fingerprints, with the same pause, GPU-busy and time-window rules.
   Turn them on in the setup wizard or in *AI engine…* (the model, 9-18 GB, is downloaded the first time).
 - **Updates** of PresetCraftAppLicator do not touch the engine; the *AI engine* window lets you change model or folder
   (the engine is moved, not downloaded again), reorder or remove libraries, turn it off, or remove it.
@@ -522,11 +527,12 @@ anteprime incorporate nei file (foto e cataloghi non vengono mai modificati) e s
 `<nome libreria>/ia/` — `visivo.bin` (un'impronta per foto, circa 2,5 KB l'una), `manifest.json` e in `telefono/` la parte
 "testo" del modello ridotta a italiano e inglese e compressa a 8 bit (circa 830 MB, o a 4 bit), che ViewerCraftStar
 scarica una volta. Se Windows riavvia il driver della scheda video durante un lavoro lungo (TDR), il motore riprende da
-dove era arrivato. Con una GPU NVIDIA da almeno 12 GB il motore può anche **scrivere le descrizioni** delle foto (una o due frasi e le
-parole chiave in italiano o in inglese, a scelta nella finestra del Motore IA — cambiandola si riscrivono poco alla volta in background —, con [Qwen3-VL](https://github.com/QwenLM/Qwen3-VL): 8B da 20 GB in su, 4B da 12 GB; Apache 2.0)
+dove era arrivato. Con una scheda NVIDIA RTX (serie 20 o più recente) da almeno 8 GB, o un'altra NVIDIA da almeno 12 GB, il motore può anche **scrivere le descrizioni** delle foto (una o due frasi e le
+parole chiave in italiano o in inglese, a scelta nella finestra del Motore IA — cambiandola si riscrivono poco alla volta in background —, con [Qwen3.5-9B](https://huggingface.co/Qwen/Qwen3.5-9B), Apache 2.0;
+sulle schede adatte con il **motore veloce**: la release ufficiale di [llama.cpp](https://github.com/ggml-org/llama.cpp), MIT, scaricata da GitHub e verificata con lo SHA-256, e il modello convertito sul PC a 8 o 4 bit secondo la memoria della scheda — gli script di conversione della stessa release sono in `assets/llama-convert` —: 0,3 s a foto su una RTX 3090 invece di 0,6, e 1,2 s invece di 7 per una foto sola; Transformers resta come scelta *Compatibile* e come ripiego automatico dove la scheda lo regge)
 in `<nome libreria>/ia/descrizioni.json.gz`: sul telefono salgono le foto la cui descrizione contiene le parole cercate e
 le altre scendono un po', così la ricerca è più precisa nei dettagli (colori, oggetti, un'auto e non una Vespa). Sono più
-lente — circa mezzo secondo a foto su una RTX 3090, 2-3 ore ogni 18.000 foto la prima volta — e partono dopo le impronte,
+lente — circa 0,3 secondi a foto su una RTX 3090 con il motore veloce, un'ora e mezza ogni 18.000 foto la prima volta — e partono dopo le impronte,
 con le stesse regole di pausa, GPU occupata e fascia oraria. Si attivano nell'installazione guidata o in *Motore IA…* (il
 modello, 9-18 GB, si scarica la prima volta). Gli aggiornamenti dell'app non toccano il motore; dalla sua finestra si cambia modello o cartella (il
 motore viene spostato, non riscaricato), lo si spegne o lo si rimuove.

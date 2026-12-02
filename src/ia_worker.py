@@ -23,6 +23,7 @@ Il processo principale ("supervisore") lancia il lavoro in un processo figlio e 
 Windows: il driver si riavvia e il processo perde la GPU), riprendendo da dove era arrivato.
 """
 import argparse
+import base64
 import concurrent.futures as cf
 import datetime
 import gc
@@ -38,6 +39,7 @@ import sys
 import threading
 import time
 import traceback
+import urllib.error
 import urllib.request
 
 FORMATO_VISIVO = 1
@@ -873,6 +875,187 @@ def annuncia_descrizioni(ia, dest, nome_desc):
         salva_json(manifest_path, m)
 
 
+class MotoreVeloceNonParte(Exception):
+    """llama-server non è partito con nessuna delle configurazioni previste: si usa Transformers."""
+
+
+def lega_al_processo(proc):
+    """Mette `proc` in un Job di Windows che si chiude con questo processo: se il motore si ferma (anche ucciso, o per la
+    GPU persa) llama-server non resta acceso a occupare la memoria video."""
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateJobObjectW.restype = wintypes.HANDLE
+    job = k32.CreateJobObjectW(None, None)
+    if not job:
+        return None
+
+    class Limiti(ctypes.Structure):  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD),
+                    ("IoInfo", ctypes.c_uint64 * 6), ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("PeakJobMemoryUsed", ctypes.c_size_t)]
+    lim = Limiti()
+    lim.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    k32.SetInformationJobObject(wintypes.HANDLE(job), 9, ctypes.byref(lim), ctypes.sizeof(lim))
+    k32.AssignProcessToJobObject(wintypes.HANDLE(job), wintypes.HANDLE(int(proc._handle)))
+    return job  # resta aperto finché vive il motore
+
+
+def porta_libera():
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class DescrittoreVeloce:
+    """Le descrizioni con llama.cpp (llama-server, pesi GGUF quantizzati a 8 o 4 bit): stesso modello e stessa domanda
+    di Descrittore, 2-5 volte più veloce e con metà della memoria video (misure in _claude/motore-qwen/PROGETTO.md).
+
+    `spec` (da config.json, preparata dall'app): {"server", "model", "mmproj", "slots": [posti dal più grande al più
+    piccolo], "ctx": token per posto}. Se il server non parte con nessun numero di posti: MotoreVeloceNonParte (il
+    lavoro usa Transformers). Se si ferma a metà lavoro (GPU persa): RuntimeError «CUDA error», come Transformers, così il
+    supervisore rilancia il lavoro e le foto del lotto diventano «sospette»."""
+
+    ATTESA_AVVIO = 300  # secondi per caricare il modello
+    ATTESA_RISPOSTA = 240  # secondi per una descrizione (di solito 1-10)
+    PROVE = 3  # tentativi per richiesta (Windows a volte chiude una connessione con tante richieste insieme)
+
+    def __init__(self, nome, spec, motore, lingua=LINGUA_PREDEFINITA):
+        self.nome, self.spec, self.motore = nome, spec, motore
+        self.lingua = lingua
+        self.domanda = DOMANDE_DESCRIZIONE.get(lingua, DOMANDA_DESCRIZIONE)
+        self.proc = self.job = None
+        self.log_path = os.path.join(motore.dir, "llama-server.log")
+        errori = []
+        for posti in spec.get("slots") or [1]:
+            try:
+                self.avvia(int(posti))
+                self.posti = int(posti)
+                self.lotto = 4 * self.posti  # i posti restano pieni durante il lotto: si aspetta solo la coda finale
+                motore.log(f"descrizioni con llama.cpp ({os.path.basename(spec['model'])}, {self.posti} foto insieme)")
+                return
+            except Exception as e:  # noqa: BLE001
+                errori.append(f"{posti} posti: {e}")
+                self.chiudi()
+        raise MotoreVeloceNonParte("; ".join(errori))
+
+    def avvia(self, posti):
+        s = self.spec
+        self.porta = porta_libera()
+        cmd = [s["server"], "-m", s["model"], "--mmproj", s["mmproj"], "-ngl", "999", "-fa", "on",
+               "-np", str(posti), "-c", str(int(s.get("ctx") or 1024) * posti), "--host", "127.0.0.1",
+               "--port", str(self.porta), "--no-webui", "--jinja", "--threads-http", str(posti + 8),
+               "--cache-ram", "0", "--no-cache-prompt", "-ctxcp", "0"]
+        log = open(self.log_path, "w", encoding="utf-8", errors="replace")
+        self.proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=os.path.dirname(s["server"]),
+                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        log.close()
+        try:
+            self.job = lega_al_processo(self.proc)
+        except Exception:  # noqa: BLE001
+            self.job = None
+        fine = time.time() + self.ATTESA_AVVIO
+        while True:
+            if self.proc.poll() is not None:
+                raise RuntimeError(f"llama-server uscito (codice {self.proc.returncode}): " + self.coda_log())
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{self.porta}/health", timeout=3) as r:
+                    if r.status == 200:
+                        break
+            except Exception:  # noqa: BLE001
+                pass
+            if time.time() > fine:
+                raise RuntimeError("llama-server non risponde dopo il caricamento")
+            time.sleep(1)
+        # prova vera: una foto piccola (la memoria per immagini e posti si prende qui, non a metà lavoro)
+        from PIL import Image
+        self._una(Image.new("RGB", (448, 336), (128, 128, 128)), max_token=8)
+
+    def coda_log(self, righe=6):
+        try:
+            with open(self.log_path, encoding="utf-8", errors="replace") as f:
+                return " | ".join(x.strip() for x in f.readlines()[-righe:])
+        except OSError:
+            return ""
+
+    def _una(self, img, max_token=200):
+        """Una descrizione. `img`: il percorso della miniatura (si manda il file così com'è) o un'immagine PIL."""
+        if isinstance(img, str):
+            with open(img, "rb") as f:
+                dati_img = f.read()
+        else:
+            buf = io.BytesIO()
+            img.save(buf, "JPEG", quality=95)
+            dati_img = buf.getvalue()
+        corpo = {"messages": [{"role": "user", "content": [
+                     {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," +
+                                                         base64.b64encode(dati_img).decode()}},
+                     {"type": "text", "text": self.domanda}]}],
+                 "max_tokens": max_token, "temperature": 0, "top_k": 1,
+                 "chat_template_kwargs": {"enable_thinking": False}}
+        dati = json.dumps(corpo).encode()
+        for prova in range(self.PROVE):
+            if self.proc is None or self.proc.poll() is not None:
+                raise RuntimeError("CUDA error: llama-server si è fermato (" + self.coda_log(3) + ")")
+            req = urllib.request.Request(f"http://127.0.0.1:{self.porta}/v1/chat/completions", dati,
+                                         {"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=self.ATTESA_RISPOSTA) as r:
+                    testo = json.load(r)["choices"][0]["message"]["content"] or ""
+                return re.sub(r"<think>.*?</think>", "", testo, flags=re.S).strip()
+            except (ConnectionError, TimeoutError, urllib.error.URLError) as e:
+                if prova == self.PROVE - 1:
+                    if self.proc.poll() is not None:
+                        raise RuntimeError("CUDA error: llama-server si è fermato (" + self.coda_log(3) + ")") from e
+                    raise
+                time.sleep(2)
+
+    def descrivi(self, imgs):
+        """Le descrizioni di un lotto: immagini PIL o percorsi delle miniature (meglio: niente ricompressione)."""
+        with cf.ThreadPoolExecutor(min(self.posti, len(imgs))) as ex:
+            return list(ex.map(self._una, imgs))
+
+    def chiudi(self):
+        p, self.proc = self.proc, None
+        if p is not None and p.poll() is None:
+            p.terminate()
+            try:
+                p.wait(20)
+            except subprocess.TimeoutExpired:
+                p.kill()
+        if self.job:
+            import ctypes
+            ctypes.windll.kernel32.CloseHandle(self.job)
+            self.job = None
+
+
+def crea_descrittore(nome, motore, cfg):
+    """Il descrittore scelto dall'app: llama.cpp se c'è la sua configurazione e parte, altrimenti Transformers (che va
+    sempre: è il ripiego). Il motivo del ripiego finisce nel registro e nello stato, per la finestra."""
+    spec = cfg.get("fast_engine")
+    if spec and spec.get("describer") == nome:
+        try:
+            d = DescrittoreVeloce(nome, spec, motore, lingua_scelta(cfg))
+            motore.stato(desc_engine="llama", desc_engine_error="")
+            return d
+        except MotoreVeloceNonParte as e:
+            if not spec.get("fallback", True):  # scheda troppo piccola per Transformers: le descrizioni aspettano
+                motore.log(f"motore veloce non disponibile, descrizioni rimandate al prossimo giro: {e}")
+                motore.stato(desc_engine="none", desc_engine_error=str(e)[:500])
+                return None
+            motore.log(f"motore veloce non disponibile, uso Transformers: {e}")
+            motore.stato(desc_engine="transformers", desc_engine_error=str(e)[:500])
+    else:
+        motore.stato(desc_engine="transformers", desc_engine_error="")
+    return Descrittore(nome, motore.dir, lingua_scelta(cfg))
+
+
 def aggiorna_descrizioni(motore, desc, cart, foto, dest, nome_lib, controllo):
     """Descrive le foto che non hanno ancora una descrizione (salvando ogni ~10 lotti), toglie quelle delle foto non più
     in libreria. Ritorna quante ne ha scritte."""
@@ -957,7 +1140,7 @@ def aggiorna_descrizioni(motore, desc, cart, foto, dest, nome_lib, controllo):
         return 0
     grande = len(nuove) > GRANDE
     controllo(grande=grande)
-    lotto = DESCRITTORI[desc.nome]["lotto"]
+    lotto = getattr(desc, "lotto", None) or DESCRITTORI[desc.nome]["lotto"]
     # ogni lotto ha foto della stessa misura (orizzontali con orizzontali, verticali con verticali): con misure diverse
     # nello stesso lotto Qwen3.5 fermava la GPU (driver video riavviato); così non serve nemmeno riempire le più corte
     misure = {}
@@ -979,8 +1162,12 @@ def aggiorna_descrizioni(motore, desc, cart, foto, dest, nome_lib, controllo):
     t0 = time.time()
     fatte = 0
     recenti = dict(recuperate)  # scritte (o recuperate) dopo l'ultimo salvataggio sul NAS
+    ogni_nas, ogni_pc = max(1, 480 // lotto), max(1, 80 // lotto)  # salvataggi ogni ~480 e ~80 foto, qualunque il lotto
     for n, parte in enumerate(lotti):
-        imgs = [Image.open(os.path.join(cart, f"{i}.jpg")).convert("RGB") for i in parte]
+        if isinstance(desc, DescrittoreVeloce):  # llama-server riceve il file della miniatura così com'è
+            imgs = [os.path.join(cart, f"{i}.jpg") for i in parte]
+        else:
+            imgs = [Image.open(os.path.join(cart, f"{i}.jpg")).convert("RGB") for i in parte]
         salva_json(in_corso, {"library": nome_lib, "ids": parte})
         for i, t in zip(parte, desc.descrivi(imgs)):
             items[i] = t
@@ -993,7 +1180,7 @@ def aggiorna_descrizioni(motore, desc, cart, foto, dest, nome_lib, controllo):
             salva_sospette()
         fatte += len(parte)
         motore.stato(phase="descriptions", library=nome_lib, done=fatte, total=len(nuove))
-        if (n + 1) % 30 == 0 or fatte == len(nuove):  # ~500 foto: il telefono vede quelle già fatte
+        if (n + 1) % ogni_nas == 0 or fatte == len(nuove):  # ~500 foto: il telefono vede quelle già fatte
             salva()
             annuncia_descrizioni(os.path.dirname(dest), dest, desc.nome)
             recenti = {}
@@ -1001,7 +1188,7 @@ def aggiorna_descrizioni(motore, desc, cart, foto, dest, nome_lib, controllo):
                 os.remove(parziale)
             except OSError:
                 pass
-        elif (n + 1) % 5 == 0:  # ~80 foto, sul disco del PC: se la GPU si ferma prima del NAS, non si rifanno
+        elif (n + 1) % ogni_pc == 0:  # ~80 foto, sul disco del PC: se la GPU si ferma prima del NAS, non si rifanno
             salva_json(parziale, {"library": nome_lib, "model": hf, "lang": lingua,
                                   "items": {str(k): v for k, v in recenti.items()}})
         try:
@@ -1014,8 +1201,12 @@ def aggiorna_descrizioni(motore, desc, cart, foto, dest, nome_lib, controllo):
     except OSError:
         pass
     dt = time.time() - t0
-    motore.log(f"{nome_lib}: {fatte} descrizioni in {dt:.0f}s ({dt / max(fatte, 1):.2f} s/foto; memoria video al modello "
-               f"{desc.tetto / 1024 ** 3:.1f} GB, lotti divisi {desc.divisi})")
+    if isinstance(desc, DescrittoreVeloce):
+        motore.log(f"{nome_lib}: {fatte} descrizioni in {dt:.0f}s ({dt / max(fatte, 1):.2f} s/foto; llama.cpp, "
+                   f"{desc.posti} foto insieme)")
+    else:
+        motore.log(f"{nome_lib}: {fatte} descrizioni in {dt:.0f}s ({dt / max(fatte, 1):.2f} s/foto; memoria video al "
+                   f"modello {desc.tetto / 1024 ** 3:.1f} GB, lotti divisi {desc.divisi})")
     return fatte
 
 
@@ -1363,34 +1554,40 @@ def lavoro(cfg):
             except Exception:  # noqa: BLE001
                 pass
         desc = None
-        for lib, nome_lib, foto, cart, ia in fatte_libs:
-            dest = os.path.join(ia, "descrizioni.json.gz")
-            items = carica_descrizioni(dest)
-            presenti = {p["id"] for p in foto}
-            con_miniatura = {p["id"] for p in foto if os.path.exists(os.path.join(cart, f"{p['id']}.jpg"))}
-            # descrizioni scritte da un altro modello (o rifatte solo in parte): da riscrivere con quello scelto
-            fatto_da, vecchie = carica_meta_descrizioni(dest)
-            da_rifare = bool(items) and (fatto_da != DESCRITTORI[nome_desc]["hf"] or
-                                         lingua_descrizioni(dest) != lingua_scelta(cfg) or
-                                         bool(vecchie - saltate_ferme(motore.dir, nome_lib)))
-            if (con_miniatura - set(items)) or (set(items) - presenti) or da_rifare:  # nuove, tolte o da rifare
-                if con_miniatura - set(items) or da_rifare:
-                    motore.passo("descriptions", nome_lib)
-                if desc is None:
-                    controllo.subito_gpu()
-                    motore.stato(phase="loading", library=nome_lib, done=0, total=0)
-                    desc = Descrittore(nome_desc, motore.dir, lingua_scelta(cfg))
-                scritte = aggiorna_descrizioni(motore, desc, cart, foto, dest, nome_lib, controllo)
-                if scritte:
-                    descritte_per_lib[nome_lib] = scritte
-            if not os.path.exists(dest):
-                continue
-            annuncia_descrizioni(ia, dest, nome_desc)
-            n = len(carica_descrizioni(dest))
-            libs = carica_json(motore.stato_path, {}).get("libraries") or {}
-            if nome_lib in libs:
-                libs[nome_lib]["described"] = n
-                motore.stato(libraries=libs)
+        try:
+            for lib, nome_lib, foto, cart, ia in fatte_libs:
+                dest = os.path.join(ia, "descrizioni.json.gz")
+                items = carica_descrizioni(dest)
+                presenti = {p["id"] for p in foto}
+                con_miniatura = {p["id"] for p in foto if os.path.exists(os.path.join(cart, f"{p['id']}.jpg"))}
+                # descrizioni scritte da un altro modello (o rifatte solo in parte): da riscrivere con quello scelto
+                fatto_da, vecchie = carica_meta_descrizioni(dest)
+                da_rifare = bool(items) and (fatto_da != DESCRITTORI[nome_desc]["hf"] or
+                                             lingua_descrizioni(dest) != lingua_scelta(cfg) or
+                                             bool(vecchie - saltate_ferme(motore.dir, nome_lib)))
+                if (con_miniatura - set(items)) or (set(items) - presenti) or da_rifare:  # nuove, tolte o da rifare
+                    if con_miniatura - set(items) or da_rifare:
+                        motore.passo("descriptions", nome_lib)
+                    if desc is None:
+                        controllo.subito_gpu()
+                        motore.stato(phase="loading", library=nome_lib, done=0, total=0)
+                        desc = crea_descrittore(nome_desc, motore, cfg)
+                    if desc is None:
+                        break
+                    scritte = aggiorna_descrizioni(motore, desc, cart, foto, dest, nome_lib, controllo)
+                    if scritte:
+                        descritte_per_lib[nome_lib] = scritte
+                if not os.path.exists(dest):
+                    continue
+                annuncia_descrizioni(ia, dest, nome_desc)
+                n = len(carica_descrizioni(dest))
+                libs = carica_json(motore.stato_path, {}).get("libraries") or {}
+                if nome_lib in libs:
+                    libs[nome_lib]["described"] = n
+                    motore.stato(libraries=libs)
+        finally:
+            if desc is not None and hasattr(desc, "chiudi"):  # llama-server: libera subito la memoria video
+                desc.chiudi()
     if totale_nuove:
         motore.log(f"fatto: {totale_nuove} foto nuove")
     if totale_nuove or descritte_per_lib:
