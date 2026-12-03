@@ -13,7 +13,7 @@ This guide explains from scratch how to set up the three programs of the suite a
   the photos you put in LightCraft's trash and the raws already converted to DNG.
 
 Each program also has its own manual, with every screen and option: [PresetCraftAppLicator](manual.md),
-[ViewerCraftStar](https://github.com/poty87/ViewerCraftStar/blob/main/docs/manual.md), [CleanCraftNas](https://github.com/poty87/CleanCraftNas/blob/main/docs/manual.md).
+[ViewerCraftStar](https://github.com/poty87/ViewerCraftStar/blob/main/docs/manual.md), [CleanCraftNas](https://github.com/poty87/CleanCraftNas/blob/main/docs/manual.md). The AI models used, the engines that run them and the measurements are in [AI models](ai-models.md).
 
 Each program also works on its own. The examples use made-up names: the NAS is called `NAS-HOME`, the photos' shared
 folder `Photos`, the network drive `Y:`. Use your own.

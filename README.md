@@ -28,7 +28,7 @@ Ricoh GR cameras, the camera profile that matches the style you shot with.<br>
 
 <sub>Screenshots taken on a demo library: free photos from [Unsplash](https://unsplash.com/license) (via Lorem Picsum) and Ricoh GR sample raws from [raw.pixls.us](https://raw.pixls.us/) (CC0).</sub>
 
-> 📖 **Documentation:** [user manual](docs/manual.md) · [suite setup guide](docs/suite-guide.md) — from the NAS to the phone, step by step.
+> 📖 **Documentation:** [user manual](docs/manual.md) · [suite setup guide](docs/suite-guide.md) · [AI models and engines](docs/ai-models.md) — from the NAS to the phone, step by step.
 
 ## Part of a suite
 
@@ -369,7 +369,7 @@ help me spend more time on it, you can [buy me a coffee](https://buymeacoffee.co
 
 ## 🇮🇹 Italiano
 
-> 📖 **Documentazione:** [manuale utente](docs/manuale.md) · [guida della suite](docs/guida-suite.md) — dal NAS al telefono, passo per passo.
+> 📖 **Documentazione:** [manuale utente](docs/manuale.md) · [guida della suite](docs/guida-suite.md) · [modelli e motori di IA](docs/modelli-ia.md) — dal NAS al telefono, passo per passo.
 
 **PresetCraftAppLicator** importa da solo in **LightCraft** le foto che arrivano in una cartella del NAS, porta le tue
 librerie sul telefono con la ricerca per soggetto e — con le Ricoh GR — dà alle foto il profilo della fotocamera che

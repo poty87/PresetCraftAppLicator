@@ -3,7 +3,7 @@
 <a href="manuale.md">🇮🇹 Italiano</a>
 
 This manual describes every window and option of the program. To set up the suite from scratch (NAS, PC, phone, VPN)
-and for the everyday workflow, start from the **[suite guide](suite-guide.md)**.
+and for the everyday workflow, start from the **[suite guide](suite-guide.md)**. AI models and engines: [AI models](ai-models.md).
 
 ## Contents
 

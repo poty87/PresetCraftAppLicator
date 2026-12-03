@@ -14,7 +14,7 @@ Questa guida spiega da zero come mettere in funzione i tre programmi della suite
   foto che hai messo nel cestino di LightCraft e i raw già convertiti in DNG.
 
 Ogni programma ha anche il suo manuale, con tutte le schermate e le opzioni: [PresetCraftAppLicator](manuale.md),
-[ViewerCraftStar](https://github.com/poty87/ViewerCraftStar/blob/main/docs/manuale.md), [CleanCraftNas](https://github.com/poty87/CleanCraftNas/blob/main/docs/manuale.md).
+[ViewerCraftStar](https://github.com/poty87/ViewerCraftStar/blob/main/docs/manuale.md), [CleanCraftNas](https://github.com/poty87/CleanCraftNas/blob/main/docs/manuale.md). I modelli di IA usati, i motori che li fanno girare e le misure sono in [Modelli di IA](modelli-ia.md).
 
 Ogni programma funziona anche da solo. Gli esempi usano nomi inventati: il NAS si chiama `NAS-CASA`, la cartella
 condivisa delle foto `Foto`, l'unità di rete `Y:`. Usa i tuoi.

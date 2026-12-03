@@ -3,7 +3,7 @@
 <a href="manual.md">🇬🇧 English</a>
 
 Questo manuale descrive tutte le finestre e le opzioni del programma. Per installare la suite da zero (NAS, PC, telefono,
-VPN) e per il flusso di lavoro di tutti i giorni parti dalla **[guida della suite](guida-suite.md)**.
+VPN) e per il flusso di lavoro di tutti i giorni parti dalla **[guida della suite](guida-suite.md)**. Modelli e motori di IA: [Modelli di IA](modelli-ia.md).
 
 ## Indice
 
