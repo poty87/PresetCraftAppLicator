@@ -1,6 +1,6 @@
 # AI models of the Foto Craft suite
 
-*[Italiano](modelli-ia.md)* · up to date with PresetCraftAppLicator 1.36.0
+*[Italiano](modelli-ia.md)* · up to date with PresetCraftAppLicator 1.37.0
 
 The suite uses six AI models, all **local**: no photo leaves the PC or the phone.
 
@@ -74,6 +74,10 @@ records the computations once and replays them together, and works with compress
   (where the card can hold it, about 22 GB). If it stops mid-job the AI engine resumes where it was, as with
   Transformers. llama-server is tied to the AI engine with a Windows Job: if the engine closes, the server closes too.
   Changing engine doesn't rewrite the descriptions (the model stays Qwen/Qwen3.5-9B).
+- **Graphics card turn** (since 1.37.0): the AI engine and DocumentCraftRevolution take turns on the GPU (token
+  `CraftSuite-GPU`, a Windows mutex). Whoever finds it busy asks for it and waits; whoever holds it gives it up
+  after 10 minutes of work, saving, and later resumes where it was. So the two models never fill the video memory
+  together.
 
 ### Measurements (RTX 3090 24 GB, driver 621, 85% power limit)
 

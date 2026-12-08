@@ -21,6 +21,11 @@ dall'utente), un altro programma usa la GPU ("gpu_check"), oppure un lavoro gran
 oraria ("window"). Lo stato finale lo dice: "paused", "gpu_busy", "waiting_window" o "idle".
 Il processo principale ("supervisore") lancia il lavoro in un processo figlio e lo rilancia se la GPU si ferma (TDR di
 Windows: il driver si riavvia e il processo perde la GPU), riprendendo da dove era arrivato.
+Turno GPU (dalla 1.37.0): prima di caricare un modello sulla GPU il lavoro prende il gettone "CraftSuite-GPU" (mutex di
+Windows con nome), lo stesso di DocumentCraftRevolution. Se ce l'ha l'altro programma, lo chiede e aspetta (al massimo
+ATTESA_TURNO secondi, poi "gpu_busy"); se lo chiede l'altro, dopo TURNO_MINIMO secondi di lavoro si ferma salvando
+("gpu_busy": l'app lo rilancia più tardi e riprende da dove era arrivato). Così i due non riempiono insieme la memoria
+video.
 """
 import argparse
 import base64
@@ -51,6 +56,9 @@ CONTROLLO_GPU = 120  # secondi tra un controllo e l'altro dell'uso della GPU da 
 GPU_OCCUPATA = 40  # % di uso medio della GPU, con il motore fermo, oltre la quale la GPU è di qualcun altro
 CONTROLLO_SPAZIO = 15  # secondi tra un controllo e l'altro di LightCraft aperto e della memoria video libera
 MEMORIA_MINIMA = 1024  # MB di memoria video libera sotto cui il motore si ferma (lascia la GPU agli altri programmi)
+MUTEX_GPU = "CraftSuite-GPU"  # il turno sulla scheda video, condiviso con DocumentCraftRevolution
+TURNO_MINIMO = 600  # secondi di lavoro garantiti prima di cedere la GPU a un altro programma che la chiede
+ATTESA_TURNO = 360  # secondi di attesa del turno prima di fermarsi con "gpu_busy" (l'app riprova più tardi)
 
 # modelli: id Hugging Face, lotto (piccolo = ogni calcolo dura poco: niente TDR), testo minuscolo, lunghezza del testo
 MODELLI = {
@@ -173,9 +181,85 @@ def ascolta_spegnimento():
     ctypes.windll.kernel32.SetConsoleCtrlHandler(ascolta_spegnimento.gestore, True)
 
 
+class TurnoGPU:
+    """Il turno sulla scheda video fra i programmi della suite (mutex con nome) e la richiesta del turno (evento con
+    nome <mutex>-richiesta, a reset manuale: chi aspetta lo crea e lo tiene aperto; se si chiude o muore, sparisce).
+    Il mutex appartiene al thread che lo prende: prenderlo e lasciarlo dallo stesso thread (quello del lavoro)."""
+
+    def __init__(self, nome=MUTEX_GPU):
+        self.nome = nome
+        self.nome_richiesta = nome + "-richiesta"
+        self.mutex = None
+        self.richiesta = None
+        self.preso = 0.0
+
+    @staticmethod
+    def _k32():
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        k32.CreateMutexW.restype = k32.CreateEventW.restype = k32.OpenEventW.restype = ctypes.c_void_p
+        return ctypes, k32
+
+    def aspetta(self, secondi, fermati=None):
+        """Prende il turno aspettandolo al massimo `secondi` (intanto lo chiede); True se preso. `fermati()` può
+        sollevare Stop (pausa, spegnimento) durante l'attesa."""
+        if self.mutex is not None or os.name != "nt":
+            return True
+        ctypes, k32 = self._k32()
+        h = k32.CreateMutexW(None, False, self.nome)
+        if not h:
+            return True  # senza mutex si va avanti con gli altri controlli (come prima della 1.37.0)
+        fine = time.time() + secondi
+        try:
+            while True:
+                if k32.WaitForSingleObject(ctypes.c_void_p(h), 0 if self.richiesta is None else 5000) in (0, 0x80):
+                    self.mutex, h = h, None  # WAIT_OBJECT_0 o WAIT_ABANDONED (l'altro è morto tenendolo: ora è nostro)
+                    self.preso = time.time()
+                    return True
+                if time.time() >= fine:
+                    return False
+                if self.richiesta is None:
+                    self.richiesta = k32.CreateEventW(None, True, True, self.nome_richiesta)
+                    if self.richiesta:
+                        k32.SetEvent(ctypes.c_void_p(self.richiesta))
+                if fermati:
+                    fermati()
+        finally:
+            r, self.richiesta = self.richiesta, None
+            if r:
+                k32.CloseHandle(ctypes.c_void_p(r))
+            if h:
+                k32.CloseHandle(ctypes.c_void_p(h))
+
+    def altri_chiedono(self):
+        """True se un altro programma aspetta il turno."""
+        if os.name != "nt":
+            return False
+        ctypes, k32 = self._k32()
+        h = k32.OpenEventW(0x00100000, False, self.nome_richiesta)  # SYNCHRONIZE
+        if not h:
+            return False
+        try:
+            return k32.WaitForSingleObject(ctypes.c_void_p(h), 0) == 0
+        finally:
+            k32.CloseHandle(ctypes.c_void_p(h))
+
+    def lascia(self):
+        h, self.mutex = self.mutex, None
+        if not h:
+            return False
+        ctypes, k32 = self._k32()
+        k32.ReleaseMutex(ctypes.c_void_p(h))
+        k32.CloseHandle(ctypes.c_void_p(h))
+        return True
+
+
+TURNO = TurnoGPU()  # uno per processo: il lavoro lo lascia quando scarica il modello e comunque quando finisce
+
+
 class Controllo:
     """Controlli tra un passo e l'altro: spegnimento di Windows, pausa chiesta, fascia oraria (solo lavori grandi), GPU
-    usata da altri."""
+    usata da altri, turno GPU chiesto da un altro programma della suite."""
 
     def __init__(self, motore):
         self.motore = motore
@@ -183,7 +267,44 @@ class Controllo:
         self.gpu = bool(motore.cfg.get("gpu_check", True))
         self.ultimo_gpu = time.time()
         self.ultimo_spazio = 0.0
+        self.ultimo_turno = 0.0
+        self.turno_minimo = float(motore.cfg.get("gpu_turn_min") or TURNO_MINIMO)  # "gpu_turn_min": solo per le prove
         self.pausa_path = os.path.join(motore.dir, "pausa")
+
+    def fermo(self):
+        """Pausa chiesta o Windows che si spegne (controllato anche mentre si aspetta il turno GPU)."""
+        if _spegnimento.is_set():
+            raise Stop("shutdown")
+        if os.path.exists(self.pausa_path):
+            raise Stop("paused")
+
+    def prendi_gpu(self):
+        """Il turno GPU della suite, prima di caricare un modello: se ce l'ha un altro programma (DocumentCraftRevolution)
+        lo si chiede e lo si aspetta al massimo ATTESA_TURNO secondi."""
+        if TURNO.mutex is not None:
+            return
+        if not TURNO.aspetta(0):
+            self.motore.log("un altro programma della suite usa la GPU: chiedo il turno e aspetto")
+            if not TURNO.aspetta(ATTESA_TURNO, self.fermo):
+                self.motore.log("il turno GPU non è arrivato: riprovo più tardi")
+                raise Stop("gpu_busy")
+        self.ultimo_turno = time.time()
+        self.motore.log("turno GPU preso")
+
+    def lascia_gpu(self):
+        """Il modello sulla GPU è stato scaricato: il turno torna libero per gli altri programmi della suite."""
+        preso = TURNO.preso
+        if TURNO.lascia():
+            self.motore.log(f"turno GPU lasciato dopo {time.time() - preso:.0f}s")
+
+    def turno(self):
+        """Un altro programma della suite chiede il turno e il nostro è durato almeno turno_minimo: si cede."""
+        if TURNO.mutex is None or time.time() - self.ultimo_turno < CONTROLLO_SPAZIO:
+            return
+        self.ultimo_turno = time.time()
+        if time.time() - TURNO.preso >= self.turno_minimo and TURNO.altri_chiedono():
+            self.motore.log("un altro programma della suite chiede la GPU: salvo e gli lascio il turno")
+            raise Stop("gpu_busy")
 
     def spazio(self):
         """LightCraft aperto o memoria video quasi piena: il motore si ferma (salvando) e libera la GPU. Il 26/11/2026,
@@ -205,6 +326,7 @@ class Controllo:
             raise Stop("paused")
         if grande and not in_fascia(self.window):
             raise Stop("waiting_window")
+        self.turno()
         if gpu_in_uso and time.time() - self.ultimo_spazio >= CONTROLLO_SPAZIO:
             self.spazio()
         if self.gpu and time.time() - self.ultimo_gpu >= CONTROLLO_GPU:
@@ -216,14 +338,16 @@ class Controllo:
                 raise Stop("gpu_busy")
 
     def subito_gpu(self):
-        """Controllo della GPU prima di cominciare (il motore non la sta ancora usando)."""
+        """Controllo della GPU prima di cominciare (il motore non la sta ancora usando) e turno GPU della suite."""
         if lightcraft_aperto():
             self.motore.log("LightCraft è aperto: aspetto che si chiuda per usare la GPU")
             raise Stop("gpu_busy")
+        self.prendi_gpu()
         if self.gpu:
             u = uso_gpu()
             self.ultimo_gpu = time.time()
             if u is not None and u >= GPU_OCCUPATA:
+                self.lascia_gpu()
                 raise Stop("gpu_busy")
 
 class Motore:
@@ -1515,6 +1639,7 @@ def lavoro(cfg):
                     torch.cuda.empty_cache()
                 except Exception:  # noqa: BLE001
                     pass
+                controllo.lascia_gpu()
             motore.passo("phone_model", nome_lib)
             tel_info = dict(prepara_telefono(motore, nome_modello, bits, cond), shared=cond_rel)
             salva_json(os.path.join(cond, "model.json"), tel_info)
@@ -1553,6 +1678,7 @@ def lavoro(cfg):
                 torch.cuda.empty_cache()
             except Exception:  # noqa: BLE001
                 pass
+            controllo.lascia_gpu()
         desc = None
         try:
             for lib, nome_lib, foto, cart, ia in fatte_libs:
@@ -1588,6 +1714,7 @@ def lavoro(cfg):
         finally:
             if desc is not None and hasattr(desc, "chiudi"):  # llama-server: libera subito la memoria video
                 desc.chiudi()
+            controllo.lascia_gpu()
     if totale_nuove:
         motore.log(f"fatto: {totale_nuove} foto nuove")
     if totale_nuove or descritte_per_lib:
@@ -1674,6 +1801,7 @@ def figlio(cfg_path):
         motore.stato(phase="error", error=f"{type(e).__name__}: {e}")
         return 1
     finally:
+        TURNO.lascia()  # (il processo che finisce lo lascerebbe comunque: l'altro lo troverebbe "abbandonato")
         _salvato.set()
 
 

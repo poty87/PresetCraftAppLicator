@@ -1,6 +1,6 @@
 # Modelli di IA della Suite Foto Craft
 
-*[English](ai-models.md)* · aggiornato alla PresetCraftAppLicator 1.36.0
+*[English](ai-models.md)* · aggiornato alla PresetCraftAppLicator 1.37.0
 
 La suite usa sei modelli di IA, tutti **in locale**: nessuna foto lascia il PC o il telefono.
 
@@ -74,6 +74,10 @@ fretta. llama.cpp registra i calcoli una volta e li riesegue tutti insieme, e la
   scheda lo regge, circa 22 GB). Se si ferma a metà lavoro il Motore IA riparte da dove era arrivato, come con
   Transformers. llama-server è legato al Motore IA con un Job di Windows: se il motore si chiude, il server si chiude
   con lui. Cambiare motore non fa riscrivere le descrizioni (il modello resta Qwen/Qwen3.5-9B).
+- **Turno sulla scheda video** (dalla 1.37.0): il Motore IA e DocumentCraftRevolution usano la GPU a turno (gettone
+  `CraftSuite-GPU`, un mutex di Windows). Chi la trova occupata la chiede e aspetta; chi la tiene la cede dopo
+  10 minuti di lavoro, salvando, e riprende più tardi da dove era arrivato. Così i due modelli non riempiono insieme
+  la memoria video.
 
 ### Misure (RTX 3090 24 GB, driver 621, limite di potenza 85%)
 
