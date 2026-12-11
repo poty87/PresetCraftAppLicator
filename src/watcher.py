@@ -89,8 +89,26 @@ def drive_share(letter):
     try:
         rc = ctypes.windll.mpr.WNetGetConnectionW(letter[:2].upper(), buf, ctypes.byref(size))
     except OSError:
+        rc = -1
+    if rc == 0 and buf.value:
+        return buf.value.rstrip("\\")
+    return dos_device_share(letter)
+
+
+def dos_device_share(letter):
+    """Il percorso di rete dell'unità letto dal suo collegamento di sistema (QueryDosDevice), o None.
+
+    Serve quando l'unità è stata collegata da un'altra sessione dello stesso utente (per esempio da un prompt come
+    amministratore): il processo la usa, ma WNetGetConnection risponde 2250 «la connessione non esiste».
+    Esempio: "\\Device\\LanmanRedirector\\;Y:000000000003bf85\\MY-NAS\\Photos" → "\\\\MY-NAS\\Photos"."""
+    buf = ctypes.create_unicode_buffer(2048)
+    try:
+        n = ctypes.windll.kernel32.QueryDosDeviceW(letter[:2].upper(), buf, len(buf))
+    except OSError:
         return None
-    return buf.value.rstrip("\\") if rc == 0 and buf.value else None
+    target = buf.value if n else ""
+    m = re.search(r"\\;[A-Za-z]:[0-9A-Fa-f]*\\([^\\]+\\[^\\]+)", target)
+    return "\\\\" + m.group(1).rstrip("\\") if m else None
 
 
 def mapped_drives():
@@ -105,15 +123,29 @@ def mapped_drives():
     return found
 
 
-def key(path, drives=None):
+class NetworkDriveUnknown(OSError):
+    """Un'unità di rete risponde ma Windows non dice a quale cartella condivisa porta (succede mentre si ricollega):
+    il giro si salta, perché con la lettera al posto del percorso di rete le foto già gestite sembrerebbero nuove."""
+
+
+def is_network_drive(drive):
+    return ctypes.windll.kernel32.GetDriveTypeW(drive[:2].upper() + "\\") == 4  # DRIVE_REMOTE
+
+
+def key(path, drives=None, strict=False):
     """Forma confrontabile di un percorso: un'unità di rete diventa il suo percorso di rete, così "Y:\\Catalogo"
-    e "\\\\MY-NAS\\Photos\\Catalogo" risultano la stessa cartella."""
+    e "\\\\MY-NAS\\Photos\\Catalogo" risultano la stessa cartella.
+
+    strict: se l'unità è di rete ma il suo percorso di rete non si sa, NetworkDriveUnknown invece della lettera
+    (l'11/12/2026, con le unità che si ricollegavano, 4.167 foto lasciate fuori dalle librerie sono state importate)."""
     p = os.path.normpath(path)
     drive = os.path.splitdrive(p)[0]
     if len(drive) == 2:
         share = drives.get(drive.upper()) if drives is not None else drive_share(drive)
         if share:
             p = share + p[2:]
+        elif strict and is_network_drive(drive):
+            raise NetworkDriveUnknown(f"{drive} is a network drive but its network path is unknown right now")
     return os.path.normcase(p)
 
 
@@ -620,7 +652,7 @@ class LibraryIndex:
         return index
 
     def key(self, path):
-        return key(path, self.drives)
+        return key(path, self.drives, strict=True)
 
     def find(self, path, size):
         """Id della foto della libreria che corrisponde al file, oppure None."""
@@ -699,6 +731,9 @@ def eta(started, done, total):
 
 # ---------------------------------------------------------------- un giro su una regola
 
+GUARD_MIN = 200  # file da cui vale il controllo «nessun file già gestito» di cycle
+
+
 def cycle(rule, settings, finder, status=None, now=None):
     """Controlla una cartella; a trasferimento finito importa le foto e dà loro il profilo.
 
@@ -722,6 +757,12 @@ def cycle(rule, settings, finder, status=None, now=None):
         save_rule_state(rule, state)
         return None
     handled = set(state["handled"])
+    # controllo di sicurezza: una cartella grande in cui nessun file risulta già gestito vuol dire che i percorsi si
+    # leggono in un altro modo (unità, nome del NAS, cartella spostata), non che le foto sono tutte nuove
+    if len(handled) >= GUARD_MIN and len(files) >= GUARD_MIN and not any(key(p) in handled for p in files):
+        log(f"watch: {folder}: none of its {len(files)} files matches the {len(handled)} already handled; skipping "
+            f"this round (network path changed?)")
+        return None
     profile_ids = set(state.get("profile_ids") or [])
     pdir = phone_dir(rule, settings)
     try:
