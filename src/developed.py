@@ -124,7 +124,9 @@ def enabled(settings):
 # ---------------------------------------------------------------- quali foto
 
 def _empty(v):
-    return v is None or v == [] or v == {} or v == ""
+    """Un campo vuoto vale come mancante. Anche False: LightCraft 0.24 dà alle foto nuove `infrared: false`, che le foto
+    importate prima non hanno, e sembravano tutte ritoccate."""
+    return v is None or v is False or v == [] or v == {} or v == ""
 
 
 def differs(a, b):

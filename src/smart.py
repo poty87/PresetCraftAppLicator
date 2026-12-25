@@ -103,17 +103,67 @@ def content_key(photo):
     return f"file:{(photo.get('source') or {}).get('path')}:{photo.get('file_size')}"
 
 
-def file_name(photo):
-    """Il nome del file della smart preview di una foto (le copie virtuali condividono quella dell'originale)."""
-    s = content_key(photo).encode("utf-8")
-    h1, h2 = siphash13_128(struct.pack("<Q", len(s)) + s)
+def _hash_str(text):
+    b = text.encode("utf-8")
+    return struct.pack("<Q", len(b)) + b
+
+
+def old_file_name(photo):
+    """Il nome fino a LightCraft 0.23: solo l'impronta del contenuto."""
+    h1, h2 = siphash13_128(_hash_str(content_key(photo)))
     return f"{(h2 << 64) | h1:032x}.lcsp"
 
 
-def rel_path(photo):
-    """Percorso dentro la cartella delle smart preview: <prime 2 cifre>/<nome>."""
-    name = file_name(photo)
+ORF_DECODER = "orf-shared-sensor-v1"  # lightcraft_raw::ORF_DECODER_VERSION
+FITTED = ("ARW", "NEF", "RW2", "RAF", "CR3", "CR2", "PEF", "SRW", "ORF", "RWL", "RAW")  # Photo::fitted_look
+
+
+def decoder_key(photo):
+    """lightcraft_engine::media::decoder_key: 0, tranne gli ORF e le foto a infrarosso."""
+    fmt = str(photo.get("format") or "").upper()
+    dev = photo.get("develop") or {}
+    preview_only = photo.get("preview_only") is not None
+    infrared = bool(dev.get("infrared")) and fmt in FITTED and not preview_only and \
+        not str((dev.get("profile") or {}).get("id") or "").startswith("dcp:")
+    if fmt != "ORF" and not infrared:
+        return 0
+    data = b""
+    if fmt == "ORF":
+        data += _hash_str(ORF_DECODER) + struct.pack("<Q", int(preview_only))
+    if infrared:
+        data += _hash_str("infrared")
+    h1, h2 = siphash13_128(data)
+    return (h1 ^ h2) | 1
+
+
+def file_name(photo):
+    """Il nome del file della smart preview di una foto (le copie virtuali condividono quella dell'originale). Da
+    LightCraft 0.24 i raw hanno un nome che comprende anche il modo in cui sono stati decodificati."""
+    if photo.get("kind") != "raw":
+        return old_file_name(photo)
+    data = _hash_str(content_key(photo)) + _hash_str("raw-proxy-v1") + \
+        struct.pack("<QQ", int(photo.get("preview_only") is None), decoder_key(photo))
+    h1, h2 = siphash13_128(data)
+    return f"{(h2 << 64) | h1:032x}.lcsp"
+
+
+def new_naming(lib):
+    """True se la libreria è di LightCraft 0.24 o più recente (formato del catalogo 18 o più): i nomi nuovi."""
+    try:
+        with open(os.path.join(lib, "catalog.snap"), encoding="utf-8") as f:
+            head = f.read(200)
+        return int(head.split('"version":', 1)[1].split(",", 1)[0]) >= 18
+    except (OSError, ValueError, IndexError):
+        return False
+
+
+def _rel(name):
     return os.path.join(name[:2], name)
+
+
+def rel_path(photo, new=True):
+    """Percorso dentro la cartella delle smart preview: <prime 2 cifre>/<nome>."""
+    return _rel(file_name(photo) if new else old_file_name(photo))
 
 
 # ---------------------------------------------------------------- utilità
@@ -297,7 +347,11 @@ def _library(settings, folder, cli, lib, name):
     if cleanup_enabled(settings):
         remove_orphans(name, dest, photos, files, lib)
         files = listing(dest)
-    return build_missing(cli, lib, name, dest, photos, files, started)
+    done = build_missing(cli, lib, name, dest, photos, files, started)
+    if done and new_naming(lib) and cleanup_enabled(settings):
+        # rifatte tutte con il nome nuovo: quelle col nome di prima non servono più
+        remove_orphans(name, dest, photos, listing(dest), lib)
+    return done
 
 
 def relocate(settings, cli, lib, name, dest, started):
@@ -382,6 +436,9 @@ def remove_orphans(name, dest, photos, files, lib=None):
     si contano in _young[lib]: la libreria si ricontrolla più tardi (prima restavano lì: il giro risultava finito,
     25/11/2026, 1.751 smart preview orfane rimaste dopo lo spostamento sul NAS)."""
     expected = {rel_path(p) for p in photos}
+    # il nome di prima della 0.24 vale finché la foto non ha la smart preview nuova: il telefono intanto usa quella
+    expected |= {rel_path(p, new=False) for p in photos if rel_path(p) not in files}
+    replaced = {rel_path(p, new=False) for p in photos if rel_path(p) in files} - expected
     now = time.time()
     orphans = [rel for rel, (_s, mtime) in files.items() if rel not in expected and now - mtime > ORPHAN_MIN_AGE]
     if lib is not None:
@@ -389,7 +446,8 @@ def remove_orphans(name, dest, photos, files, lib=None):
     if not orphans:
         return 0
     matched = sum(1 for rel in files if rel in expected)
-    if len(orphans) > ORPHAN_MAX_SHARE * len(files) or not matched:
+    unknown = sum(1 for rel in orphans if rel not in replaced)  # le sostituite si riconoscono: non sono un dubbio
+    if unknown > ORPHAN_MAX_SHARE * len(files) or not matched:
         log(f"smart: {name}: {len(orphans)} of {len(files)} smart previews look unused: too many, nothing removed "
             "(file naming may have changed in LightCraft)")
         return 0
@@ -400,7 +458,7 @@ def remove_orphans(name, dest, photos, files, lib=None):
             removed += 1
         except OSError:
             pass
-    log(f"smart: {name}: {removed} smart previews of photos no longer in the library removed")
+    log(f"smart: {name}: {removed} smart previews no longer used removed ({len(orphans) - unknown} replaced by a new one)")
     return removed
 
 
@@ -409,8 +467,9 @@ def build_missing(cli, lib, name, dest, photos, files, started):
     state = load_json(STATE)
     failed = {int(k): v for k, v in ((state.get(lib) or {}).get("failed") or {}).items()}
     seen, todo = set(), []
+    new = new_naming(lib)
     for p in photos:
-        rel = rel_path(p)
+        rel = rel_path(p, new)
         if p.get("deleted") or rel in files or rel in seen or failed.get(int(p["id"]), 0) >= MAX_TRIES:
             continue
         seen.add(rel)  # le copie virtuali condividono la smart preview dell'originale: una sola

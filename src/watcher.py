@@ -1032,9 +1032,10 @@ def watch_settings(settings):
 # ---------------------------------------------------------------- librerie consultabili dal telefono
 
 PHONE_INDEX = "index.json.gz"
-PHONE_INDEX_FORMAT = 7  # cambia quando l'indice porta campi nuovi (2: persone e volti, 3: suggerimenti, 4: cestino,
+PHONE_INDEX_FORMAT = 8  # cambia quando l'indice porta campi nuovi (2: persone e volti, 3: suggerimenti, 4: cestino,
 # 5: impostazioni di sviluppo e profili per lo sviluppo dal telefono, 6: com'erano le foto all'importazione e copie
-# virtuali dal telefono in develop.json, 7: correzioni dell'obiettivo dal database in develop.json): si ripubblica
+# virtuali dal telefono in develop.json, 7: correzioni dell'obiettivo dal database in develop.json,
+# 8: nomi delle smart preview di LightCraft 0.24 e di prima): si ripubblica
 PHONE_STATE = os.path.join(STATE_DIR, "phone-libraries.json")
 # la cartella di servizio sul NAS: tutto quello che PresetCraftAppLicator prepara per il telefono e per ripartire
 LIBRARIES_DIR = "libraries"  # <libreria>/: indice, modifiche dal telefono (changes), ricerca IA (ia), anteprime
@@ -1105,12 +1106,23 @@ def library_folder_name(lib):
     return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(" .") or "library"
 
 
+def check_drives(photos, drives):
+    """NetworkDriveUnknown se una foto sta su un'unità di rete di cui adesso non si sa il percorso: senza, il telefono non
+    trova gli originali (l'11/12/2026 l'indice di una libreria uscì con l'elenco delle unità vuoto)."""
+    letters = {(p.get("source") or {}).get("path", "")[:2].upper() for p in photos}
+    for d in letters:
+        if len(d) == 2 and d[1] == ":" and d not in drives and is_network_drive(d):
+            raise NetworkDriveUnknown(f"{d} is a network drive but its network path is unknown right now")
+
+
 def build_library_index(lib, suggestions=None, auto=None, restored=None):
     """L'indice compatto di una libreria per il telefono: foto (senza i video), metadati, pile e la corrispondenza tra
     unità del PC e cartelle condivise. Le foto eliminate (nel cestino di LightCraft) stanno a parte, in "trash": il
     telefono le mostra nel suo Cestino e le può ripristinare. restored: le pile ricreate da un ripristino (il telefono le
     segna «Ripristinate» finché non le apri). Chiavi corte: l'indice di 18.000 foto pesa poco."""
     cat = read_catalog(lib)
+    drives = mapped_drives()
+    check_drives(cat["photos"].values(), drives)
     photos = []
     trash = []
     for p in cat["photos"].values():
@@ -1168,7 +1180,7 @@ def build_library_index(lib, suggestions=None, auto=None, restored=None):
             stacks.append(s)
     return {"version": 1, "library": os.path.basename(os.path.normpath(lib)),
             "updated": datetime.datetime.now().isoformat(timespec="seconds"),
-            "drives": mapped_drives(), "photos": photos, "stacks": stacks, "trash": trash}
+            "drives": drives, "photos": photos, "stacks": stacks, "trash": trash}
 
 
 STACK_MEMORY = "stacks-memory.json"
@@ -1323,7 +1335,8 @@ def publish_library_index(lib, folder, state, settings=None):
                "updated": data["updated"]})
     try:  # sviluppo dal telefono: le impostazioni di ogni foto e i profili della libreria
         import phone_develop
-        phone_develop.publish_develop(target_dir, read_catalog(lib))
+        import smart
+        phone_develop.publish_develop(target_dir, read_catalog(lib), smart.new_naming(lib))
         phone_develop.publish_profiles(lib, target_dir)
     except Exception as e:  # noqa: BLE001 — l'indice resta valido anche senza
         log(f"watch: develop settings for {XMP_TOOL} not published for {lib} ({e!r})")

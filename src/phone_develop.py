@@ -64,7 +64,7 @@ def unflatten(flat):
 COPIES_FILE = "copies.json"
 
 
-def build_develop(photos):
+def build_develop(photos, new_naming=True):
     """Il contenuto di develop.json.gz: base comune + differenze per foto."""
     devs = {int(p["id"]): p.get("develop") or {} for p in photos}
     flats = {pid: flatten(d) for pid, d in devs.items()}
@@ -106,8 +106,11 @@ def build_develop(photos):
             lenses.append(el)
         lens_of[str(int(p["id"]))] = seen[k]
     import smart
-    names = {str(int(p["id"])): smart.file_name(p) for p in photos}
-    return {"version": 1, "base": unflatten(base), "photos": out, "smart": names, "first": first,
+    names = {str(int(p["id"])): (smart.file_name if new_naming else smart.old_file_name)(p) for p in photos}
+    # finché una smart preview non è rifatta da LightCraft 0.24 c'è solo quella col nome di prima: il telefono prova anche
+    # quello (ViewerCraftStar 0.43)
+    old_names = {k: n for k, n in ((str(int(p["id"])), smart.old_file_name(p)) for p in photos) if n != names[k]}
+    return {"version": 1, "base": unflatten(base), "photos": out, "smart": names, "smartOld": old_names, "first": first,
             "lenses": lenses, "lens": lens_of}
 
 
@@ -130,10 +133,10 @@ def write_gz_json(path, data):
     os.replace(tmp, path)
 
 
-def publish_develop(target_dir, cat):
+def publish_develop(target_dir, cat, new_naming=True):
     """Scrive develop.json.gz per il telefono. Torna il numero di foto."""
     photos = [p for p in cat["photos"].values() if p.get("kind") in ("raw", "image")]
-    data = build_develop(photos)
+    data = build_develop(photos, new_naming)
     # copie virtuali chieste dal telefono: token → id della copia (il telefono riconosce così la sua copia in attesa)
     try:
         with open(os.path.join(target_dir, COPIES_FILE), encoding="utf-8") as f:

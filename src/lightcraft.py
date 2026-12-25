@@ -127,6 +127,46 @@ def library_open_reason(lib):
     return None
 
 
+_settle_failed = {}  # libreria -> momento: dopo un errore non si riprova a ogni lettura
+
+
+def settle_catalog(lib):
+    """Fa scrivere a LightCraft in catalog.snap le modifiche rimaste in catalog.log (library.compact).
+
+    Dalla 0.24 LightCraft, quando si chiude, non riscrive più i cataloghi sopra i 64 MB: le ultime modifiche restano nel
+    registro, e chi legge solo catalog.snap vedrebbe la libreria di prima. Si fa prima di ogni lettura, solo se il
+    registro non è vuoto e la libreria è libera; con LightCraft aperto si legge quello che c'è (come sempre)."""
+    try:
+        if not os.path.getsize(os.path.join(lib, "catalog.log")):
+            return True
+    except OSError:
+        return True
+    if BACKUP_PREFIX in os.path.basename(os.path.dirname(os.path.normpath(lib))):
+        return False  # la copia di un backup non si tocca
+    if time.time() - _settle_failed.get(lib, 0) < 300 or lightcraft_busy() or library_open_reason(lib):
+        return False
+    cli = configured_cli()
+    try:
+        if not is_cli(cli):
+            raise RuntimeError("lightcraft-cli not found")
+        run_cli(cli, lib, [("library.compact", {})])
+    except (OSError, RuntimeError) as e:
+        _settle_failed[lib] = time.time()
+        log(f"catalog of {os.path.basename(os.path.normpath(lib))}: last changes still in catalog.log ({e})")
+        return False
+    _settle_failed.pop(lib, None)
+    return True
+
+
+def configured_cli():
+    """lightcraft-cli scelto nelle Impostazioni, o quello dell'installazione normale."""
+    try:
+        with open(os.path.join(DATA_DIR, "settings.json"), encoding="utf-8") as f:
+            return json.load(f).get("cli") or DEFAULT_CLI
+    except (OSError, ValueError, AttributeError):
+        return DEFAULT_CLI
+
+
 _signatures = {}  # catalogo -> (dimensione, data, impronta)
 
 
@@ -134,6 +174,7 @@ def catalog_signature(lib):
     """[dimensione, impronta del contenuto] di catalog.snap: cambia solo se cambia il catalogo. lightcraft-cli riscrive
     il file ogni volta che apre la libreria, anche solo per leggere: con la data i lavori in background si
     rimetterebbero in moto a vicenda. L'impronta si ricalcola solo se dimensione o data sono cambiate."""
+    settle_catalog(lib)
     path = os.path.join(lib, "catalog.snap")
     st = os.stat(path)
     known = _signatures.get(path)
@@ -156,6 +197,7 @@ def is_cli(path):
 
 
 def read_catalog(lib):
+    settle_catalog(lib)
     with open(os.path.join(lib, "catalog.snap"), encoding="utf-8") as f:
         cat = json.load(f)["catalog"]
     if cat.get("grids"):
