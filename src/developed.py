@@ -1,7 +1,7 @@
 """Anteprime per ViewerCraftStar, per TUTTE le foto delle librerie del telefono.
 
-Ogni foto si sviluppa con LightCraft stesso (lightcraft-cli la apre in una sessione sua, senza la libreria, le dà le
-impostazioni di sviluppo lette dal catalogo e la esporta), così il telefono la vede esattamente come in LightCraft.
+Ogni foto si sviluppa con LightCraft stesso: lightcraft-cli la esporta da una copia temporanea del catalogo (la libreria
+vera non si apre), così il telefono la vede esattamente come in LightCraft.
 Dall'esportazione si ricavano due AVIF (a parità di qualità circa metà di un JPEG: misurato il 25/11/2026):
   libraries/<libreria>/previews/<id>.avif  anteprima grande (lato lungo 2560 pixel, come le Smart Preview di
                                            Lightroom) per lo schermo intero
@@ -16,9 +16,12 @@ Sola lettura su librerie e foto. Il lavoro gira in un thread del processo in bac
 alla volta, prima le più recenti.
 """
 import concurrent.futures as cf
+import contextlib
 import hashlib
 import json
 import os
+import queue
+import re
 import shutil
 import subprocess
 import tempfile
@@ -39,7 +42,14 @@ AVIF_QUALITY = 80  # misurato: come un JPEG qualità ~90 a metà peso
 THUMB_QUALITY = 72
 AVIF_SPEED = 6
 FORMAT = 2  # cambia se cambia il modo di fare le anteprime: tutte si rifanno
+# LightCraft 0.24 rende in modo diverso, a parità di impostazioni, i raw di alcune fotocamere: le loro anteprime fatte
+# prima si rifanno. Misurato il 26/12/2026 su 230 foto: JPEG, TIF e PNG identici, e così i raw Olympus e Panasonic (che
+# quindi si tengono); più chiari i raw Canon, diversi quelli con un profilo LUT.
+LOOK = 24
+SAME_LOOK_FORMATS = ("JPG", "JPEG", "TIF", "TIFF", "PNG", "HEIC", "HEIF", "AVIF", "WEBP", "JXL", "PSD")
+SAME_LOOK_MAKES = ("olympus", "om digital", "panasonic")
 WORKERS = 2
+BATCH = 8  # foto per ogni avvio di lightcraft-cli: aprire il catalogo costa, ma chi ferma il lavoro non deve aspettare
 MAX_TRIES = 3
 IDLE = 0x00000040  # IDLE_PRIORITY_CLASS: il PC resta libero per chi lo usa
 STATE = os.path.join(DATA_DIR, "watch", "previews-state.json")  # per libreria: catalogo già fatto
@@ -182,16 +192,50 @@ def default_develop(cli, photo, cache):
     return None
 
 
-def signature(photo):
+_looks = {}  # lightcraft-cli (firma del file) → resa
+
+
+def look_of(cli):
+    """La resa di questo LightCraft: LOOK dalla 0.24, 0 prima; None se la versione non si legge (si riprova al giro dopo:
+    indovinare farebbe rifare migliaia di anteprime)."""
+    try:
+        k = cli_signature(cli)
+    except OSError:
+        return None
+    if k not in _looks:
+        from phone_develop import cli_version
+        m = re.match(r"v?(\d+)\.(\d+)", cli_version(cli) or "")
+        if not m:
+            return None
+        _looks[k] = LOOK if (int(m[1]), int(m[2])) >= (0, 24) else 0
+    return _looks[k]
+
+
+def look_changed(photo):
+    """True se la resa di questa foto è cambiata con LightCraft 0.24."""
+    if photo.get("kind") != "raw" or str(photo.get("format") or "").upper() in SAME_LOOK_FORMATS:
+        return False
+    if "lut" in str(profile_id(photo.get("develop")) or "").split(":")[0]:
+        return True
+    meta = photo.get("meta") or {}
+    return not f"{meta.get('make') or ''} {meta.get('camera') or ''}".strip().lower().startswith(SAME_LOOK_MAKES)
+
+
+def signature(photo, look=0):
     data = {"d": {k: v for k, v in (photo.get("develop") or {}).items()}, "h": photo.get("content_hash"),
             "z": photo.get("file_size"), "s": SIZE, "t": THUMB, "q": AVIF_QUALITY, "f": FORMAT}
+    if look and look_changed(photo):
+        data["l"] = look
     return hashlib.sha1(json.dumps(data, sort_keys=True).encode()).hexdigest()[:16]
 
 
 def plan(lib, settings, cli):
     """({id: (foto, firma)} di tutte le foto da mostrare sul telefono (anche quelle nel cestino), {id ritoccate})."""
+    look = look_of(cli)
+    if look is None:
+        raise RuntimeError("LightCraft version unknown")
     cat = read_catalog(lib)
-    everything = {int(p["id"]): (p, signature(p)) for p in cat["photos"].values()
+    everything = {int(p["id"]): (p, signature(p, look)) for p in cat["photos"].values()
                   if p.get("kind") in ("raw", "image") and (p.get("source") or {}).get("path")}
     return everything, edited_ids(lib, cat, settings, cli)
 
@@ -235,10 +279,68 @@ def edited_ids(lib, cat, settings, cli):
     return set(want)
 
 
-# ---------------------------------------------------------------- sviluppo di una foto
+# ---------------------------------------------------------------- sviluppo delle foto
+
+MIRROR = "presetcraft-catalog-"
+
+
+@contextlib.contextmanager
+def mirror(lib):
+    """Una copia temporanea del catalogo, da cui esportare senza toccare la libreria. Nel catalogo ogni foto porta anche
+    ciò che LightCraft ha letto dal file all'importazione (obiettivo, bianco dello scatto): reimportandola da sola, la 0.24
+    ne ricava valori diversi e l'aspetto cambia. Niente XMP né smart preview: la copia non scrive accanto alle foto."""
+    tmp = tempfile.gettempdir()
+    for name in os.listdir(tmp):  # copie rimaste da un processo interrotto
+        old = os.path.join(tmp, name)
+        with contextlib.suppress(OSError):
+            if name.startswith(MIRROR) and time.time() - os.path.getmtime(old) > 86400:
+                shutil.rmtree(old, ignore_errors=True)
+    folder = tempfile.mkdtemp(prefix=MIRROR)
+    try:
+        shutil.copyfile(os.path.join(lib, "catalog.snap"), os.path.join(folder, "catalog.snap"))
+        prefs = dict(read_prefs(lib))
+        prefs["xmp"] = dict(prefs.get("xmp") or {}, autoWrite=False)
+        prefs["smartPreviewsDir"] = os.path.join(folder, "smart").replace("\\", "/")
+        save_json(os.path.join(folder, "prefs.json"), prefs)
+        yield folder
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def render_batch(cli, copy, jobs):
+    """Esporta più foto dalla copia del catalogo: jobs = [(id, anteprima, miniatura)]. Torna gli id riusciti."""
+    work = tempfile.mkdtemp(prefix="presetcraft-preview-")
+    try:
+        script = os.path.join(work, "script.jsonl")
+        with open(script, "w", encoding="utf-8", newline="\n") as f:
+            for pid, _, _ in jobs:
+                f.write(json.dumps({"command": "library.select", "params": {"ids": [pid], "active": pid}}) + "\n")
+                f.write(json.dumps({"command": "app.export", "params": {
+                    "path": os.path.join(work, f"{pid}.jpg"), "longEdge": SIZE, "quality": EXPORT_QUALITY,
+                    "metadata": "none", "conflict": "overwrite"}}) + "\n")
+        r = run_cli([cli, "run", "--library", copy, "--script", script], timeout=900)
+        replies = []
+        for line in r.stdout.splitlines():
+            with contextlib.suppress(ValueError):
+                replies.append(json.loads(line))
+        done = set()
+        for i, (pid, dest, thumb) in enumerate(jobs):
+            both = replies[2 * i:2 * i + 2]
+            # una selezione rifiutata lascerebbe attiva la foto di prima: si guarda la risposta, non solo il file
+            if len(both) < 2 or not all(x.get("ok") for x in both):
+                continue
+            out = os.path.join(work, f"{pid}.jpg")
+            if os.path.isfile(out):
+                encode(out, dest, thumb)
+                done.add(pid)
+        return done
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
 
 def render(cli, photo, profiles, dest, thumb_dest):
-    """Sviluppa la foto con le sue impostazioni e scrive l'anteprima AVIF in dest e la miniatura in thumb_dest (in modo
+    """Di riserva, se la foto non si esporta dalla copia del catalogo: la apre da sola in lightcraft-cli.
+    Sviluppa la foto con le sue impostazioni e scrive l'anteprima AVIF in dest e la miniatura in thumb_dest (in modo
     atomico). Torna (larghezza, altezza) dell'anteprima."""
     dev = json.loads(json.dumps(photo.get("develop") or {}))
     commands = []
@@ -334,8 +436,8 @@ def running():
     return bool(_runner and _runner.is_alive())
 
 
-def snap_signature(lib):
-    return catalog_signature(lib) + [FORMAT]
+def snap_signature(lib, look=0):
+    return catalog_signature(lib) + [FORMAT] + ([look] if look else [])
 
 
 def catalog_size(lib):
@@ -346,7 +448,7 @@ def catalog_size(lib):
         return 0
 
 
-def _smaller_changed(lib, libs):
+def _smaller_changed(lib, libs, look=0):
     """Una libreria più piccola di `lib` ha il catalogo cambiato (e LightCraft chiuso): va fatta prima."""
     size = catalog_size(lib)
     state = load_json(STATE)
@@ -354,7 +456,7 @@ def _smaller_changed(lib, libs):
         if other == lib or catalog_size(other) >= size:
             continue
         try:
-            sig = snap_signature(other)
+            sig = snap_signature(other, look)
             if state.get(other) != sig and _broken.get(other) != sig and not library_open_reason(other):
                 return True
         except OSError:
@@ -376,11 +478,14 @@ def maybe_start(settings):
     cli = settings.get("cli") or DEFAULT_CLI
     if not libs or not is_cli(cli) or watcher.old_layout_folders(folder):
         return False
+    look = look_of(cli)
+    if look is None:
+        return False
     state = load_json(STATE)
     todo = []
     for lib in libs:
         try:
-            sig = snap_signature(lib)
+            sig = snap_signature(lib, look)
         except OSError:
             continue
         if state.get(lib) == sig or library_open_reason(lib):
@@ -489,12 +594,32 @@ def _library(settings, libdir, lib, name, cli, libs=()):
         if p.get("id"):
             profiles[p["id"]] = p
 
-    def one(job):
-        pid, photo, sig = job
+    copies = queue.SimpleQueue()  # una copia del catalogo per lavoratore: lightcraft-cli ne apre una alla volta
+
+    def batch(part):
         if _stop.is_set() or _yield.is_set():
             return
+        copy = copies.get()
         try:
-            render(cli, photo, profiles, os.path.join(pdir, f"{pid}.avif"), os.path.join(tdir, f"{pid}.avif"))
+            done = render_batch(cli, copy, [(pid, os.path.join(pdir, f"{pid}.avif"), os.path.join(tdir, f"{pid}.avif"))
+                                            for pid, _, _ in part])
+        except Exception as e:  # noqa: BLE001
+            if _stop.is_set() or _yield.is_set():
+                return
+            log(f"previews: {name}: {len(part)} photos not exported together, one at a time: {e!r}")
+            done = set()
+        finally:
+            copies.put(copy)
+        for job in part:
+            one(job, job[0] in done)
+
+    def one(job, ready):
+        pid, photo, sig = job
+        if not ready and (_stop.is_set() or _yield.is_set()):
+            return
+        try:
+            if not ready:
+                render(cli, photo, profiles, os.path.join(pdir, f"{pid}.avif"), os.path.join(tdir, f"{pid}.avif"))
             ok = True
         except Exception as e:  # noqa: BLE001
             if _stop.is_set() or _yield.is_set():
@@ -514,13 +639,17 @@ def _library(settings, libdir, lib, name, cli, libs=()):
                 state["saved"] = time.time()
             if time.time() - state["checked"] > 60:
                 state["checked"] = time.time()
-                if _smaller_changed(lib, libs):
+                if _smaller_changed(lib, libs, look_of(cli) or 0):
                     log(f"previews: {name}: a smaller library changed, doing it first")
                     _yield.set()
             _status(running=True, library=name, phase="render", done=state["done"], total=len(jobs), started=started)
 
-    with cf.ThreadPoolExecutor(WORKERS) as pool:
-        list(pool.map(one, jobs))
+    workers = WORKERS if len(jobs) > BATCH else 1
+    with contextlib.ExitStack() as stack:
+        for _ in range(workers):
+            copies.put(stack.enter_context(mirror(lib)))
+        with cf.ThreadPoolExecutor(workers) as pool:
+            list(pool.map(batch, [jobs[i:i + BATCH] for i in range(0, len(jobs), BATCH)]))
     save()
     log(f"previews: {name}: {state['done'] - state['errors']} developed, {state['errors']} errors"
         + (" (stopped)" if _stop.is_set() else " (paused for a smaller library)" if _yield.is_set() else ""))
