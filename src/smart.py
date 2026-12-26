@@ -18,6 +18,7 @@ libreria):
 Le foto nel cestino di LightCraft tengono la loro smart preview (si possono ripristinare) ma non se ne fanno di nuove.
 """
 import datetime
+import hashlib
 import json
 import os
 import shutil
@@ -462,15 +463,44 @@ def remove_orphans(name, dest, photos, files, lib=None):
     return removed
 
 
+def refusals(result):
+    """Le foto rifiutate da library.smartPreviews: {id: motivo}. LightCraft le dà come [id, motivo]; si accettano anche
+    il solo id e {"id", "error"}. Una voce che non si capisce non ferma le altre (26/12/2026: int() su una lista faceva
+    ripartire il lavoro a ogni controllo)."""
+    out = {}
+    for x in (result or {}).get("failed") or []:
+        if isinstance(x, dict):
+            pid, why = x.get("id"), x.get("error") or x.get("reason")
+        elif isinstance(x, (list, tuple)):
+            pid, why = (x[0] if x else None), (x[1] if len(x) > 1 else None)
+        else:
+            pid, why = x, None
+        try:
+            out[int(pid)] = str(why or "no reason given")
+        except (TypeError, ValueError):
+            log(f"smart: refusal not understood: {str(x)[:200]}")
+    return out
+
+
+def source_signature(photo):
+    """Cambia se la foto si ricarica dal disco («Reload from Disk»): una foto rifiutata allora si riprova."""
+    data = [photo.get(k) for k in ("source", "file_size", "width", "height", "content_hash", "as_shot_wb", "meta")]
+    return hashlib.md5(json.dumps(data, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
 def build_missing(cli, lib, name, dest, photos, files, started):
     """Crea le smart preview che mancano (foto non nel cestino), a gruppi. True se non manca niente."""
     state = load_json(STATE)
-    failed = {int(k): v for k, v in ((state.get(lib) or {}).get("failed") or {}).items()}
+    # {id: [firma del file, tentativi]}; i soli numeri di prima della 1.38.1 si ignorano: si riparte da zero
+    failed = {int(k): v for k, v in ((state.get(lib) or {}).get("failed") or {}).items() if isinstance(v, list)}
     seen, todo = set(), []
     new = new_naming(lib)
     for p in photos:
         rel = rel_path(p, new)
-        if p.get("deleted") or rel in files or rel in seen or failed.get(int(p["id"]), 0) >= MAX_TRIES:
+        if p.get("deleted") or rel in files or rel in seen:
+            continue
+        tries = failed.get(int(p["id"]))
+        if tries and tries[1] >= MAX_TRIES and tries[0] == source_signature(p):
             continue
         seen.add(rel)  # le copie virtuali condividono la smart preview dell'originale: una sola
         todo.append(p)
@@ -478,7 +508,7 @@ def build_missing(cli, lib, name, dest, photos, files, started):
         return True
     todo.sort(key=lambda p: p.get("captured") or "", reverse=True)  # prima le più recenti
     log(f"smart: {name}: {len(todo)} smart previews to build")
-    done = 0
+    done = refused = 0
     for i in range(0, len(todo), BATCH):
         if _stop.is_set() or library_open_reason(lib):
             break
@@ -488,13 +518,22 @@ def build_missing(cli, lib, name, dest, photos, files, started):
         if not r or not r[0].get("ok"):
             log(f"smart ERROR {name}: {(r[0] if r else {}).get('error') or 'no reply'}")
             break
-        bad = {int(x.get("id") if isinstance(x, dict) else x) for x in (r[0].get("result") or {}).get("failed") or []
-               if (x.get("id") if isinstance(x, dict) else x) is not None}
-        for pid in bad:
-            failed[pid] = failed.get(pid, 0) + 1
+        bad = refusals(r[0].get("result"))
+        for p in batch:
+            pid = int(p["id"])
+            if pid not in bad:
+                failed.pop(pid, None)
+                continue
+            refused += 1
+            sig = source_signature(p)
+            old = failed.get(pid)
+            failed[pid] = [sig, (old[1] if old and old[0] == sig else 0) + 1]
+            log(f"smart: {name}: {p.get('file_name') or pid} refused by LightCraft "
+                f"(try {failed[pid][1]} of {MAX_TRIES}): {bad[pid]}")
         done += len(batch)
     st = load_json(STATE)
     st.setdefault(lib, {})["failed"] = {str(k): v for k, v in failed.items()}
     save_json(STATE, st)
-    log(f"smart: {name}: {done} smart previews built" + (" (stopped)" if done < len(todo) else ""))
+    log(f"smart: {name}: {done - refused} smart previews built"
+        + (f", {refused} refused" if refused else "") + (" (stopped)" if done < len(todo) else ""))
     return done >= len(todo)
